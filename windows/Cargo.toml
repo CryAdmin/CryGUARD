@@ -1,0 +1,59 @@
+[package]
+name = "cryguard"
+version = "1.0.0"
+edition = "2021"
+description = "CryGUARD для Windows — блокировка интернета без VPN"
+license = "MIT"
+publish = false
+
+# Две программы из одного кода:
+# - CryGUARD.exe     — окно с кнопкой и глаз в трее (без консоли);
+# - cryguard-ctl.exe — служба от SYSTEM и команды on/off/status из терминала.
+[[bin]]
+name = "CryGUARD"
+path = "src/bin/gui.rs"
+
+[[bin]]
+name = "cryguard-ctl"
+path = "src/bin/ctl.rs"
+
+[lib]
+name = "cryguard"
+path = "src/lib.rs"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Rpc",
+    "Win32_System_Services",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

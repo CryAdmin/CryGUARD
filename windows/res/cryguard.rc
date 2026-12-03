@@ -1,0 +1,7 @@
+// 1 — иконка программы (тёмный квадрат с зелёным глазом).
+// 2..4 — глаз в трее и в окне: зелёный, красный, серый перечёркнутый.
+1 ICON "app.ico"
+2 ICON "eye-on.ico"
+3 ICON "eye-alert.ico"
+4 ICON "eye-off.ico"
+1 24 "cryguard.manifest"

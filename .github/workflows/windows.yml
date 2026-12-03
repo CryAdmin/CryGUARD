@@ -1,0 +1,44 @@
+# Сборка CryGUARD для Windows.
+# На каждый пуш в windows/ — проверочная сборка (архив в Artifacts).
+# На тег win-v* — ещё и выпуск: CryGUARD-windows.zip в Releases.
+name: windows
+
+on:
+  push:
+    branches: [main]
+    paths: ['windows/**', '.github/workflows/windows.yml']
+    tags: ['win-v*']
+  pull_request:
+    paths: ['windows/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - name: Тесты
+        run: cargo test --release --locked
+      - name: Сборка и архив
+        shell: pwsh
+        run: ./build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CryGUARD-windows
+          path: windows/dist/CryGUARD-windows.zip
+      - name: Выпуск
+        if: startsWith(github.ref, 'refs/tags/win-v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sum = (Get-FileHash dist/CryGUARD-windows.zip -Algorithm SHA256).Hash.ToLower()
+          gh release create "${{ github.ref_name }}" dist/CryGUARD-windows.zip `
+            --title "CryGUARD для Windows ${{ github.ref_name }}" `
+            --notes "SHA-256 CryGUARD-windows.zip: $sum"
