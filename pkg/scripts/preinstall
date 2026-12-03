@@ -1,5 +1,0 @@
-#!/bin/bash
-# Закрыть окно старой версии перед заменой файлов. Правила фаервола остаются.
-pkill -x CryVpnGuardAI 2>/dev/null
-pkill -x CryKillSwitch 2>/dev/null
-exit 0
