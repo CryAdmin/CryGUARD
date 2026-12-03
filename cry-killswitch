@@ -20,8 +20,8 @@ TOKEN=/var/run/cry-killswitch.token   # /var/run чистится при пер�
 IFS_FILE=/var/run/cry-killswitch.ifs
 RESOLVED=/var/run/cry-killswitch.resolved
 
-# Сети Anthropic (AS399358) — постоянные.
-STATIC_NETS="160.79.104.0/23, 160.79.106.0/24, 209.249.57.0/24, 38.46.212.0/24, 38.84.152.0/24, 2607:6bc0::/32"
+# Сети Anthropic — постоянные (platform.claude.com/docs/en/api/ip-addresses + AS399358).
+STATIC_NETS="160.79.104.0/21, 153.61.208.0/20, 153.61.224.0/22, 209.249.57.0/24, 38.46.212.0/24, 38.84.152.0/24, 2607:6bc0::/32"
 
 # Имена, адреса которых докидываются в таблицу (у OpenAI/Copilot адреса меняются).
 DOMAINS="claude.ai claude.com api.anthropic.com anthropic.com console.anthropic.com platform.claude.com
