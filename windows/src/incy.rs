@@ -92,7 +92,7 @@ pub fn exe_from_command_line(cmd: &str) -> Option<PathBuf> {
 }
 
 /// Строка из реестра (REG_SZ или REG_EXPAND_SZ — с раскрытыми %переменными%).
-fn reg_string(root: HKEY, key: &str, value: &str) -> Option<String> {
+pub(crate) fn reg_string(root: HKEY, key: &str, value: &str) -> Option<String> {
     let k = wide(key);
     let v = wide(value);
     let mut size: u32 = 0;
@@ -109,6 +109,19 @@ fn reg_string(root: HKEY, key: &str, value: &str) -> Option<String> {
         RegGetValueW(root, k.as_ptr(), v.as_ptr(), flags, std::ptr::null_mut(), buf.as_mut_ptr() as *mut _, &mut size)
     };
     (code == 0).then(|| from_wide(&buf)).filter(|s| !s.is_empty())
+}
+
+/// Число из реестра (REG_DWORD).
+pub(crate) fn reg_dword(root: HKEY, key: &str, value: &str) -> Option<u32> {
+    let k = wide(key);
+    let v = wide(value);
+    let mut out: u32 = 0;
+    let mut size = 4u32;
+    // SAFETY: строки с нулём, буфер — 4 байта.
+    let code = unsafe {
+        RegGetValueW(root, k.as_ptr(), v.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut out as *mut u32 as *mut _, &mut size)
+    };
+    (code == 0).then_some(out)
 }
 
 /// Полные пути запущенных процессов с таким именем.

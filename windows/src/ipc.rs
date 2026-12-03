@@ -13,10 +13,11 @@ use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Pipes::*;
 
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use crate::state::Mode;
-use crate::{claude, incy, state, wfp, wide};
+use crate::{ai, incy, state, wfp, wide};
 
 pub const PIPE: &str = r"\\.\pipe\CryGUARD";
 
@@ -37,8 +38,15 @@ pub fn lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Что именно сейчас поставлено: режим и программы (для проверок службы).
-pub type Plan = (Mode, Vec<PathBuf>);
+/// Что именно сейчас поставлено (для проверок службы).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Plan {
+    pub mode: Mode,
+    /// Только ИИ — программы, которым без VPN нельзя; весь интернет — которым можно.
+    pub apps: Vec<PathBuf>,
+    /// Только ИИ — найденные адреса ChatGPT, Copilot и Claude.
+    pub ips: Vec<IpAddr>,
+}
 
 pub static APPLIED: std::sync::Mutex<Option<Plan>> = std::sync::Mutex::new(None);
 
@@ -53,21 +61,21 @@ pub fn applied() -> Option<Plan> {
 /// Что должно стоять сейчас: режим из настроек и найденные программы.
 pub fn desired() -> Plan {
     let mode = state::mode();
-    let apps = match mode {
-        Mode::Claude => claude::apps(),
-        Mode::All => incy::allowed_apps(),
-    };
-    (mode, apps)
+    match mode {
+        Mode::Claude => Plan { mode, apps: ai::apps(), ips: ai::resolved() },
+        Mode::All => Plan { mode, apps: incy::allowed_apps(), ips: Vec::new() },
+    }
 }
 
 /// Строка для журнала: что поставили.
 pub fn describe(plan: &Plan) -> String {
-    let (mode, apps) = plan;
+    let Plan { mode, apps, ips } = plan;
     let list = apps.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
     match mode {
         Mode::Claude => format!(
-            "Claude и VS Code: адреса Anthropic и {}",
-            if apps.is_empty() { "программы не найдены".to_string() } else { list }
+            "только ИИ: сети Anthropic, найденных адресов {}, программы: {}",
+            ips.len(),
+            if apps.is_empty() { "не найдены".to_string() } else { list }
         ),
         Mode::All => format!(
             "весь интернет, напрямую: {}",
@@ -78,13 +86,18 @@ pub fn describe(plan: &Plan) -> String {
 
 /// Поставить правила по плану (под замком). Для службы и команд.
 pub fn apply_plan(plan: &Plan) -> Result<usize, String> {
-    wfp::apply(plan.0, &plan.1)
+    wfp::apply(plan.mode, &plan.apps, &plan.ips)
 }
 
 /// Включить: запоминаем «включено» и ставим правила.
 pub fn turn_on() -> Result<usize, String> {
     let _g = lock();
     state::set_on(true)?;
+    // Первое включение: адресов ChatGPT и Copilot ещё нет — узнаём сразу,
+    // а не через несколько секунд в проверке службы.
+    if state::mode() == Mode::Claude && ai::resolved().is_empty() {
+        let _ = ai::refresh();
+    }
     let plan = desired();
     match apply_plan(&plan) {
         Ok(n) => {
@@ -146,7 +159,7 @@ pub fn handle(cmd: &str) -> String {
                 Ok(()) => format!("mode {}", mode.code()),
                 Err(e) => format!("err {e}"),
             },
-            None => "err режим: claude или all".into(),
+            None => "err режим: claude (только ИИ) или all".into(),
         };
     }
     match cmd {

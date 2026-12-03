@@ -1,12 +1,16 @@
-//! cryguard-ctl — служба CryGUARD и команды из терминала.
+//! cryguard-ctl — служба CryVPN Guard AI (CryGUARD) и команды из терминала.
 //!
 //!   cryguard-ctl on        включить защиту
 //!   cryguard-ctl off       выключить (аварийно — из терминала администратора)
 //!   cryguard-ctl status    on / off
-//!   cryguard-ctl mode [claude|all]  что блокировать без VPN: Claude и VS Code (по умолчанию)
+//!   cryguard-ctl mode [claude|all]  что блокировать без VPN: только ИИ (по умолчанию)
 //!                          или весь интернет
-//!   cryguard-ctl apps      какие программы в правилах (Claude или ядро incy)
+//!   cryguard-ctl apps      что сейчас в правилах: программы и адреса
+//!   cryguard-ctl resolve   какие адреса у ChatGPT, Copilot и Claude сейчас (ничего не меняет)
 //!   cryguard-ctl vpn       через какой адаптер сейчас идёт интернет
+//!   cryguard-ctl install [--on]  (установщик) завести службу; --on — включить
+//!                          защиту, если это первая установка
+//!   cryguard-ctl uninstall (установщик) выключить защиту и удалить службу
 //!   cryguard-ctl service   (запускает Windows сама) служба от SYSTEM
 
 #[cfg(not(windows))]
@@ -21,12 +25,13 @@ fn main() {
 
 #[cfg(windows)]
 mod win {
+    use std::process::Command;
     use std::sync::mpsc;
     use std::sync::OnceLock;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use cryguard::state::Mode;
-    use cryguard::{ipc, net, state, wfp, wide};
+    use cryguard::{ai, clients, dns, ipc, net, state, wfp, wide};
     use windows_sys::Win32::System::Services::*;
 
     const SERVICE: &str = "CryGUARD";
@@ -47,19 +52,43 @@ mod win {
                 0
             }
             "apps" => {
-                let (mode, apps) = ipc::desired();
-                match mode {
-                    Mode::Claude => println!("Режим «Claude и VS Code». Без VPN нельзя адресам Anthropic и программам:"),
+                let plan = ipc::desired();
+                match plan.mode {
+                    Mode::Claude => {
+                        println!("Режим «только ИИ». Без VPN закрыты сети Anthropic и найденные адреса ({}):", plan.ips.len());
+                        for ip in &plan.ips {
+                            println!("  {ip}");
+                        }
+                        println!("и программы:");
+                    }
                     Mode::All => println!("Режим «весь интернет». Напрямую можно только:"),
                 }
-                for p in &apps {
+                for p in &plan.apps {
                     println!("  {}", p.display());
                 }
-                if apps.is_empty() {
+                if plan.apps.is_empty() {
                     println!("  (ничего не найдено)");
                 }
                 0
             }
+            "resolve" => {
+                let ips = dns::resolve(&ai::DOMAINS, Duration::from_secs(3));
+                println!("Адреса ИИ-сервисов у 1.1.1.1 и 8.8.8.8 сейчас ({}):", ips.len());
+                for ip in &ips {
+                    println!("  {ip}");
+                }
+                if ips.is_empty() { 1 } else { 0 }
+            }
+            "clients" => {
+                match clients::find() {
+                    Some(c) => println!("{}: {}", c.name, c.target.display()),
+                    None => println!("VPN-клиент не найден"),
+                }
+                println!("системный прокси на этой машине: {}", if net::local_proxy() { "да" } else { "нет" });
+                0
+            }
+            "install" => install(std::env::args().any(|a| a == "--on")),
+            "uninstall" => uninstall(),
             "mode" => mode(std::env::args().nth(2)),
             "vpn" => {
                 match net::default_route() {
@@ -71,7 +100,7 @@ mod win {
             }
             "service" => run_service(),
             _ => {
-                eprintln!("использование: cryguard-ctl on | off | status | mode [claude|all] | apps | vpn");
+                eprintln!("использование: cryguard-ctl on | off | status | mode [claude|all] | apps | resolve | vpn");
                 2
             }
         }
@@ -83,7 +112,7 @@ mod win {
             return 0;
         };
         let Some(m) = Mode::parse(&arg) else {
-            eprintln!("режим: claude (только Claude) или all (весь интернет)");
+            eprintln!("режим: claude (только ИИ) или all (весь интернет)");
             return 2;
         };
         let r = match ipc::call(&format!("mode {}", m.code()), 20_000) {
@@ -139,6 +168,122 @@ mod win {
             Err(e) => {
                 eprintln!("Не получилось выключить: {e}");
                 eprintln!("Запустите терминал от имени администратора и повторите: cryguard-ctl off");
+                1
+            }
+        }
+    }
+
+    // ─────────────────────────── установка ────────────────────────────
+
+    fn sc(args: &str) -> bool {
+        use std::os::windows::process::CommandExt;
+        Command::new("sc.exe").raw_arg(args).output().is_ok_and(|o| o.status.success())
+    }
+
+    fn service_exists() -> bool {
+        sc(&format!("query {SERVICE}"))
+    }
+
+    /// Завести службу (или обновить путь к ней), права на папку настроек,
+    /// шаблоны списков; запустить службу. Нужен администратор — зовёт
+    /// установщик. `on` — включить защиту, если это первая установка.
+    fn install(on: bool) -> i32 {
+        let Ok(exe) = std::env::current_exe() else {
+            eprintln!("не найден путь к себе");
+            return 1;
+        };
+        let fresh = !service_exists();
+        let data = state::dir();
+        if let Err(e) = std::fs::create_dir_all(&data) {
+            eprintln!("папка {}: {e}", data.display());
+            return 1;
+        }
+        // Менять настройки — только SYSTEM и администраторы, остальным — читать.
+        let _ = Command::new("icacls.exe")
+            .arg(&data)
+            .args(["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX"])
+            .output();
+        template("allow.txt", ALLOW_TXT);
+        template("protect.txt", PROTECT_TXT);
+
+        let bin = format!(r#"binPath= "\"{}\" service""#, exe.display());
+        let ok = if fresh {
+            sc(&format!(r#"create {SERVICE} {bin} start= auto DisplayName= "CryVPN Guard AI""#))
+        } else {
+            sc(&format!(r#"config {SERVICE} {bin} start= auto obj= LocalSystem DisplayName= "CryVPN Guard AI""#))
+        };
+        if !ok {
+            eprintln!("служба {SERVICE} не завелась (нужен администратор)");
+            return 1;
+        }
+        sc(&format!(r#"description {SERVICE} "Claude, ChatGPT и Copilot только через VPN: держит правила сетевого экрана""#));
+        sc(&format!("failure {SERVICE} reset= 86400 actions= restart/5000/restart/5000/restart/30000"));
+        sc(&format!("start {SERVICE}"));
+        state::log(if fresh { "установлено" } else { "обновлено" });
+
+        if on && fresh {
+            // Служба только запускается — ждём, пока ответит.
+            for _ in 0..20 {
+                if let Some(a) = ipc::call("on", 20_000) {
+                    println!("{a}");
+                    return 0;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            eprintln!("служба не ответила — защиту можно включить кнопкой в окне");
+        }
+        0
+    }
+
+    fn template(name: &str, text: &str) {
+        let p = state::dir().join(name);
+        if !p.exists() {
+            let _ = std::fs::write(&p, format!("\u{FEFF}{}", text.replace('\n', "\r\n")));
+        }
+    }
+
+    const ALLOW_TXT: &str = "# Режим «весь интернет» (cryguard-ctl mode all): программы, которым можно мимо VPN.
+# Полный путь к .exe, по одной на строку. Ядро incy (incy-worker.exe) находится само.
+# После правки служба подхватит список в течение 5 секунд.
+#
+# Например:
+# C:\\Program Files\\Tailscale\\tailscaled.exe
+";
+
+    const PROTECT_TXT: &str = "# Режим «только ИИ» (по умолчанию): ещё программы, которым нельзя в интернет без VPN.
+# Адреса Claude, ChatGPT / Codex, Copilot и программы Claude закрыты и так.
+# Полный путь к .exe, по одной на строку. Служба подхватит список в течение 5 секунд.
+#
+# Например:
+# C:\\Users\\Имя\\AppData\\Local\\Programs\\Cursor\\Cursor.exe
+";
+
+    /// Выключить защиту, закрыть окна, удалить службу и настройки.
+    fn uninstall() -> i32 {
+        let _ = Command::new("taskkill.exe").args(["/F", "/IM", "CryVpn_Guard_AI.exe", "/IM", "CryGUARD.exe"]).output();
+        let _ = ipc::call("off", 10_000);
+        let _ = ipc::turn_off();
+        sc(&format!("stop {SERVICE}"));
+        for _ in 0..20 {
+            if !sc(&format!("query {SERVICE}")) {
+                break;
+            }
+            if sc(&format!("delete {SERVICE}")) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        // Служба могла успеть вернуть правила до остановки — снимаем ещё раз.
+        let _ = state::set_on(false);
+        let r2 = wfp::remove();
+        let _ = std::fs::remove_dir_all(state::dir());
+        match r2 {
+            Ok(()) => {
+                println!("удалено");
+                0
+            }
+            Err(e) => {
+                eprintln!("правила не снялись: {e}");
                 1
             }
         }
@@ -208,7 +353,9 @@ mod win {
         std::thread::spawn(ipc::serve);
 
         let mut last_error = String::new();
+        let mut dns = Refresh::default();
         loop {
+            dns.maybe();
             tick(&mut last_error);
             if rx.recv_timeout(TICK).is_ok() {
                 break;
@@ -220,8 +367,47 @@ mod win {
         report(SERVICE_STOPPED);
     }
 
-    /// Раз в несколько секунд: правила на месте и пропускают текущий путь
-    /// ядра incy, если защита включена; сняты, если выключена.
+    /// Адреса ChatGPT, Copilot и Claude: узнаём заново раз в 5 минут, а пока
+    /// сети нет — раз в 30 секунд. Только когда защита включена в режиме
+    /// «только ИИ». Новые адреса подхватит tick — план правил поменяется.
+    #[derive(Default)]
+    struct Refresh {
+        last: Option<Instant>,
+        ok: bool,
+        count: usize,
+    }
+
+    impl Refresh {
+        fn maybe(&mut self) {
+            if !state::is_on() || state::mode() != Mode::Claude {
+                return;
+            }
+            let every = Duration::from_secs(if self.ok { 300 } else { 30 });
+            if self.last.is_some_and(|t| t.elapsed() < every) {
+                return;
+            }
+            let first = self.last.is_none();
+            self.last = Some(Instant::now());
+            match ai::refresh() {
+                Some(n) => {
+                    if n != self.count {
+                        state::log(&format!("адреса ИИ-сервисов: {n}"));
+                    }
+                    self.ok = true;
+                    self.count = n;
+                }
+                None => {
+                    if self.ok || first {
+                        state::log("адреса ИИ-сервисов не узнать: DNS 1.1.1.1 и 8.8.8.8 не отвечают");
+                    }
+                    self.ok = false;
+                }
+            }
+        }
+    }
+
+    /// Раз в несколько секунд: правила на месте и совпадают с планом
+    /// (программы, адреса), если защита включена; сняты, если выключена.
     fn tick(last_error: &mut String) {
         let _g = ipc::lock();
         if state::is_on() {

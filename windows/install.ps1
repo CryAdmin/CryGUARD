@@ -1,19 +1,10 @@
-﻿# Установка CryGUARD для Windows.
-#   Правый клик по файлу → «Выполнить с помощью PowerShell»
-#   или:  powershell -ExecutionPolicy Bypass -File install.ps1 [-On]
+﻿# Установка CryVPN Guard AI из исходников (обычным людям — установщик CryVpn_Guard_AI.exe из Releases).
+#   powershell -ExecutionPolicy Bypass -File install.ps1 [-On]
 #
-# Один раз спросит права администратора. Ставит:
-#   C:\Program Files\CryGUARD\        — CryGUARD.exe (окно), cryguard-ctl.exe (служба и команды),
-#                                       emergency-off.ps1, uninstall.ps1
-#   служба CryGUARD (от SYSTEM, автозапуск) — держит правила после перезагрузки
-#   C:\ProgramData\CryGUARD\          — состояние, allow.txt, журнал
-#   автозапуск окна в трее при входе любого пользователя, ярлык в «Пуске».
-#
-# Что блокируется: по умолчанию только Claude и VS Code (их программы и адреса Anthropic),
-# остальной интернет работает и без VPN. Весь интернет: cryguard-ctl mode all.
-#
-# Защиту сам НЕ включает: сначала подключи VPN в incy, потом нажми кнопку.
-# С ключом -On включает сразу.
+# Один раз спросит права администратора. Ставит то же, что установщик:
+#   C:\Program Files\CryGUARD\  — CryVpn_Guard_AI.exe (окно), cryguard-ctl.exe (служба и команды)
+#   служба CryGUARD (от SYSTEM, автозапуск), C:\ProgramData\CryGUARD\ — настройки и журнал,
+#   автозапуск окна в трее, ярлык в «Пуске». С ключом -On сразу включает защиту.
 param([switch]$On)
 $ErrorActionPreference = 'Stop'
 
@@ -27,90 +18,40 @@ if (-not $admin) {
 }
 
 $here = $PSScriptRoot
+$gui = 'CryVpn_Guard_AI.exe'
 $src = @($here, (Join-Path $here 'target\release')) |
-    Where-Object { (Test-Path (Join-Path $_ 'CryGUARD.exe')) -and (Test-Path (Join-Path $_ 'cryguard-ctl.exe')) } |
+    Where-Object { (Test-Path (Join-Path $_ $gui)) -and (Test-Path (Join-Path $_ 'cryguard-ctl.exe')) } |
     Select-Object -First 1
 if (-not $src) {
-    if (Get-Command cargo -ErrorAction SilentlyContinue) {
-        Write-Host 'Собираю из исходников (cargo build --release)...'
-        Push-Location $here
-        try { cargo build --release } finally { Pop-Location }
-        $src = Join-Path $here 'target\release'
-    } else {
-        throw 'Не найдены CryGUARD.exe и cryguard-ctl.exe. Скачай архив CryGUARD-windows.zip из Releases и запусти install.ps1 из него (или поставь Rust: https://rustup.rs).'
-    }
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { throw 'Нужен Rust: https://rustup.rs' }
+    Push-Location $here
+    try { cargo build --release } finally { Pop-Location }
+    $src = Join-Path $here 'target\release'
 }
 
 $dest = Join-Path $env:ProgramFiles 'CryGUARD'
-$data = Join-Path $env:ProgramData 'CryGUARD'
-
-# Старая версия: закрыть окно и остановить службу (правила при этом остаются).
-Get-Process CryGUARD -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process CryVpn_Guard_AI, CryGUARD -ErrorAction SilentlyContinue | Stop-Process -Force
 if (Get-Service CryGUARD -ErrorAction SilentlyContinue) { Stop-Service CryGUARD -Force -ErrorAction SilentlyContinue }
+Start-Sleep 2
 
-New-Item -ItemType Directory -Force $dest, $data | Out-Null
-Copy-Item (Join-Path $src 'CryGUARD.exe'), (Join-Path $src 'cryguard-ctl.exe') $dest -Force
-foreach ($f in 'emergency-off.ps1', 'uninstall.ps1') {
-    if (Test-Path (Join-Path $here $f)) { Copy-Item (Join-Path $here $f) $dest -Force }
-}
+New-Item -ItemType Directory -Force $dest | Out-Null
+Copy-Item (Join-Path $src $gui), (Join-Path $src 'cryguard-ctl.exe') $dest -Force
+Copy-Item (Join-Path $here 'emergency-off.ps1'), (Join-Path $here 'uninstall.ps1') $dest -Force
+Remove-Item (Join-Path $dest 'CryGUARD.exe') -ErrorAction SilentlyContinue
 
-# Папка состояния: менять — только SYSTEM и администраторы, остальным — читать.
-icacls $data /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+$ctl = Join-Path $dest 'cryguard-ctl.exe'
+& $ctl install
+if ($LASTEXITCODE -ne 0) { throw 'служба не завелась' }
+if ($On) { & $ctl on }
 
-$allow = Join-Path $data 'allow.txt'
-if (-not (Test-Path $allow)) {
-    @'
-# Программы, которым можно в интернет мимо VPN, когда CryGUARD включён.
-# Полный путь к .exe, по одной на строку. Ядро incy (incy-worker.exe) находится само.
-# После правки служба подхватит список в течение 5 секунд.
-#
-# Например:
-# C:\Program Files\INCY\incy.exe
-# C:\Program Files\Tailscale\tailscaled.exe
-'@ | Set-Content -Encoding UTF8 $allow
-}
-
-$protect = Join-Path $data 'protect.txt'
-if (-not (Test-Path $protect)) {
-    @'
-# Режим «Claude и VS Code» (по умолчанию): ещё программы, которым нельзя в интернет без VPN.
-# Claude для Windows, Claude Code, VS Code и адреса Anthropic закрыты и так.
-# Полный путь к .exe, по одной на строку. Служба подхватит список в течение 5 секунд.
-#
-# Например:
-# C:\Program Files\Google\Chrome\Application\chrome.exe
-'@ | Set-Content -Encoding UTF8 $protect
-}
-
-$bin = "`"$dest\cryguard-ctl.exe`" service"
-if (Get-Service CryGUARD -ErrorAction SilentlyContinue) {
-    sc.exe config CryGUARD binPath= $bin start= auto obj= LocalSystem | Out-Null
-} else {
-    New-Service -Name CryGUARD -BinaryPathName $bin -DisplayName 'CryGUARD' -StartupType Automatic `
-        -Description 'Блокировка интернета без VPN: держит правила сетевого экрана' | Out-Null
-}
-sc.exe failure CryGUARD reset= 86400 actions= restart/5000/restart/5000/restart/30000 | Out-Null
-Start-Service CryGUARD
-
-Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name CryGUARD -Value "`"$dest\CryGUARD.exe`" --tray"
-
-$lnk = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\CryGUARD.lnk'
-$sh = New-Object -ComObject WScript.Shell
-$s = $sh.CreateShortcut($lnk)
-$s.TargetPath = "$dest\CryGUARD.exe"
-$s.Description = 'Блокировка интернета без VPN'
+Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name CryGUARD -Value "`"$dest\$gui`" --tray"
+$programs = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'
+Remove-Item (Join-Path $programs 'CryGUARD.lnk') -ErrorAction SilentlyContinue
+$s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $programs 'CryVPN Guard AI.lnk'))
+$s.TargetPath = "$dest\$gui"
 $s.Save()
 
-if ($On) { & "$dest\cryguard-ctl.exe" on }
-
 # Окно — от имени обычного пользователя, а не администратора.
-Start-Process explorer.exe "`"$dest\CryGUARD.exe`""
-
-Write-Host ''
-Write-Host 'Готово. CryGUARD установлен — глаз в трее и в «Пуске».'
-if ($On) {
-    Write-Host 'Защита ВКЛЮЧЕНА: Claude и VS Code работают только через VPN, в том числе после перезагрузки.'
-} else {
-    Write-Host 'Защита пока выключена: подключи VPN в incy и нажми кнопку в окне CryGUARD.'
-}
-Write-Host "Аварийно выключить: `"$dest\cryguard-ctl.exe`" off   (в терминале администратора)"
+Start-Process explorer.exe "`"$dest\$gui`""
+Write-Host 'Готово: CryVPN Guard AI установлен — глаз в трее и в «Пуске».'
+Write-Host "Аварийно выключить: `"$ctl`" off   (в терминале администратора)"

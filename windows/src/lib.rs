@@ -1,11 +1,13 @@
-//! CryGUARD для Windows — блокировка интернета без VPN (kill switch).
+//! CryVPN Guard AI для Windows (CryGUARD) — ИИ-сервисы только через VPN.
 //!
-//! Общий код двух программ: окна `CryGUARD.exe` и службы/команд
+//! Общий код двух программ: окна `CryVpn_Guard_AI.exe` и службы/команд
 //! `cryguard-ctl.exe`.
 
 #![cfg(windows)]
 
-pub mod claude;
+pub mod ai;
+pub mod clients;
+pub mod dns;
 pub mod incy;
 pub mod ipc;
 pub mod net;

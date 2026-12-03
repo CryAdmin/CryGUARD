@@ -3,9 +3,10 @@
 //! - `on` — защита включена (есть файл — включена). Служба смотрит на него
 //!   каждые несколько секунд, поэтому выключить защиту надёжно можно, только
 //!   удалив его: иначе служба поставит правила снова.
-//! - `mode` — что блокировать без VPN: `claude` (по умолчанию — только Claude и VS Code)
-//!   или `all` (весь интернет, как в Мак-версии).
-//! - `protect.txt` — режим «только Claude»: ещё программы, которым без VPN
+//! - `mode` — что блокировать без VPN: `claude` (по умолчанию — только ИИ:
+//!   Claude, ChatGPT / Codex, Copilot) или `all` (весь интернет).
+//! - `resolved.txt` — найденные адреса ChatGPT, Copilot и Claude (ai.rs).
+//! - `protect.txt` — режим «только ИИ»: ещё программы, которым без VPN
 //!   нельзя (полный путь к .exe, по одной на строку, `#` — комментарий).
 //! - `allow.txt` — режим «весь интернет»: программы, которым можно мимо VPN.
 //! - `log.txt` — короткий журнал службы.
@@ -46,7 +47,8 @@ pub fn set_on(on: bool) -> Result<(), String> {
 /// Что блокировать, пока VPN не работает.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
-    /// Только Claude и VS Code: их программы и адреса Anthropic. Остальное — как обычно.
+    /// Только ИИ: адреса Claude, ChatGPT / Codex, Copilot и программы Claude.
+    /// Остальное — как обычно. Код в файле — `claude` (так было с первой версии).
     Claude,
     /// Весь интернет (как CryGUARD для Мака).
     All,
@@ -62,7 +64,7 @@ impl Mode {
 
     pub fn parse(s: &str) -> Option<Mode> {
         match s.trim() {
-            "claude" => Some(Mode::Claude),
+            "claude" | "ai" => Some(Mode::Claude),
             "all" => Some(Mode::All),
             _ => None,
         }
@@ -84,7 +86,7 @@ pub fn allow_list() -> Vec<PathBuf> {
     list_file("allow.txt")
 }
 
-/// Режим «только Claude»: кого ещё не пускать без VPN.
+/// Режим «только ИИ»: кого ещё не пускать без VPN.
 pub fn protect_list() -> Vec<PathBuf> {
     list_file("protect.txt")
 }
@@ -92,7 +94,7 @@ pub fn protect_list() -> Vec<PathBuf> {
 fn list_file(name: &str) -> Vec<PathBuf> {
     let Ok(text) = std::fs::read_to_string(dir().join(name)) else { return Vec::new() };
     text.lines()
-        .map(|l| l.trim().trim_matches('"').trim())
+        .map(|l| l.trim_start_matches('\u{FEFF}').trim().trim_matches('"').trim())
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(PathBuf::from)
         .collect()

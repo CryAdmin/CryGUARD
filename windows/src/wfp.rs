@@ -13,10 +13,11 @@
 //!
 //! Режимов два (см. state::Mode).
 //!
-//! **Только Claude** (по умолчанию). Остальной интернет не трогаем, а без VPN
+//! **Только ИИ** (по умолчанию). Остальной интернет не трогаем, а без VPN
 //! закрываем (на выход, IPv4 и IPv6):
-//! - программы Claude (claude.rs) и программы из protect.txt;
-//! - адреса Anthropic — для любой программы, в том числе браузера.
+//! - адреса Anthropic, ChatGPT / Codex и Copilot (ai.rs) — для любой
+//!   программы, в том числе браузера и VS Code;
+//! - программы Claude целиком и программы из protect.txt.
 //!
 //! Через туннель (wintun — тип 53) и внутри машины им можно всё.
 //!
@@ -36,13 +37,14 @@
 //! У каждого фильтра свой заранее известный ключ: база + номер. Так снять
 //! защиту можно и без этой программы — перебором ключей (emergency-off.ps1).
 
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 
-use crate::claude::{ANTHROPIC_V4, ANTHROPIC_V6};
+use crate::ai::{ANTHROPIC_V4, ANTHROPIC_V6};
 use crate::state::Mode;
 use crate::wide;
 
@@ -165,15 +167,16 @@ pub fn present() -> bool {
 ///
 /// Старые фильтры снимаются и новые ставятся в одной сделке: между ними
 /// нет ни мгновения без защиты.
-/// В режиме «только Claude» `apps` — программы, которым без VPN нельзя;
-/// в режиме «весь интернет» — которым можно напрямую.
-pub fn apply(mode: Mode, apps: &[PathBuf]) -> Result<usize, String> {
+/// В режиме «только ИИ» `apps` — программы, которым без VPN нельзя, `ips` —
+/// найденные по именам адреса сервисов; в режиме «весь интернет» `apps` —
+/// программы, которым можно напрямую, `ips` не нужны.
+pub fn apply(mode: Mode, apps: &[PathBuf], ips: &[IpAddr]) -> Result<usize, String> {
     let e = Engine::open()?;
     e.transaction(|e| {
         ensure_provider_and_sublayer(e)?;
         delete_filters(e)?;
         match mode {
-            Mode::Claude => add_claude_filters(e, apps),
+            Mode::Claude => add_ai_filters(e, apps, ips),
             Mode::All => add_filters(e, apps),
         }
     })
@@ -321,9 +324,12 @@ fn cond_v6(field: GUID, addr: [u8; 16], prefix: u8, keep: &mut Keep) -> FWPM_FIL
     c
 }
 
-/// Только Claude: через туннель и внутри машины — можно, программам Claude
-/// и адресам Anthropic мимо туннеля — нельзя, остальным — всё как было.
-fn add_claude_filters(e: &Engine, apps: &[PathBuf]) -> Result<usize, String> {
+/// Сколько адресов кладём в один фильтр (условия об одном поле — «или»).
+const IPS_PER_FILTER: usize = 100;
+
+/// Только ИИ: через туннель и внутри машины — можно, программам Claude и
+/// адресам сервисов ИИ мимо туннеля — нельзя, остальным — всё как было.
+fn add_ai_filters(e: &Engine, apps: &[PathBuf], ips: &[IpAddr]) -> Result<usize, String> {
     let ids: Vec<AppId> = apps.iter().filter_map(|p| app_id(p)).collect();
     let mut n: u16 = 0;
     for (layer, v6) in [(FWPM_LAYER_ALE_AUTH_CONNECT_V4, false), (FWPM_LAYER_ALE_AUTH_CONNECT_V6, true)] {
@@ -341,7 +347,18 @@ fn add_claude_filters(e: &Engine, apps: &[PathBuf]) -> Result<usize, String> {
         } else {
             ANTHROPIC_V4.iter().map(|&net| cond_v4(FWPM_CONDITION_IP_REMOTE_ADDRESS, net, &mut keep)).collect()
         };
-        add(2, false, &anthropic, "адреса Anthropic без VPN")?;
+        add(2, false, &anthropic, "сети Anthropic без VPN")?;
+        let found: Vec<IpAddr> = ips.iter().copied().filter(|ip| ip.is_ipv6() == v6).collect();
+        for chunk in found.chunks(IPS_PER_FILTER) {
+            let conds: Vec<FWPM_FILTER_CONDITION0> = chunk
+                .iter()
+                .map(|ip| match ip {
+                    IpAddr::V4(a) => cond_v4(FWPM_CONDITION_IP_REMOTE_ADDRESS, (u32::from(*a), u32::MAX), &mut keep),
+                    IpAddr::V6(a) => cond_v6(FWPM_CONDITION_IP_REMOTE_ADDRESS, a.octets(), 128, &mut keep),
+                })
+                .collect();
+            add(2, false, &conds, "ChatGPT, Copilot и Claude без VPN")?;
+        }
         drop(keep);
     }
     Ok(n as usize)
@@ -412,7 +429,7 @@ fn add_filter(
     what: &str,
 ) -> Result<(), String> {
     if *n >= MAX_FILTERS {
-        return Err("слишком много программ в allow.txt".into());
+        return Err("слишком много правил (программ в allow.txt или адресов)".into());
     }
     let name = wide(&format!("CryGUARD — {what}"));
     let mut conds = conds.to_vec();

@@ -1,13 +1,13 @@
-# Сборка CryGUARD для Windows.
-# На каждый пуш в windows/ — проверочная сборка (архив в Artifacts).
-# На тег win-v* — ещё и выпуск: CryGUARD-windows.zip в Releases.
+# Сборка CryVPN Guard AI для Windows.
+# На каждый пуш в windows/ — проверочная сборка (установщик в Artifacts).
+# На тег v* (например v1.1.0) — ещё и выпуск: CryVpn_Guard_AI.exe в Releases.
 name: windows
 
 on:
   push:
     branches: [main]
     paths: ['windows/**', '.github/workflows/windows.yml']
-    tags: ['win-v*']
+    tags: ['v*']
   pull_request:
     paths: ['windows/**']
   workflow_dispatch:
@@ -25,20 +25,31 @@ jobs:
       - uses: actions/checkout@v4
       - name: Тесты
         run: cargo test --release --locked
-      - name: Сборка и архив
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe -OutFile is.exe
+            if ((Get-AuthenticodeSignature is.exe).Status -ne 'Valid') { throw 'подпись Inno Setup не сошлась' }
+            Start-Process is.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\inno' -Wait
+          }
+      - name: Сборка установщика
         shell: pwsh
         run: ./build.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: CryGUARD-windows
-          path: windows/dist/CryGUARD-windows.zip
+          name: CryVpn_Guard_AI-windows
+          path: windows/dist/CryVpn_Guard_AI.exe
       - name: Выпуск
-        if: startsWith(github.ref, 'refs/tags/win-v')
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $sum = (Get-FileHash dist/CryGUARD-windows.zip -Algorithm SHA256).Hash.ToLower()
-          gh release create "${{ github.ref_name }}" dist/CryGUARD-windows.zip `
-            --title "CryGUARD для Windows ${{ github.ref_name }}" `
-            --notes "SHA-256 CryGUARD-windows.zip: $sum"
+          $sum = (Get-FileHash dist/CryVpn_Guard_AI.exe -Algorithm SHA256).Hash.ToLower()
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "CryVPN Guard AI $tag" --notes "Windows: CryVpn_Guard_AI.exe — SHA-256 $sum"
+          }
+          gh release upload $tag dist/CryVpn_Guard_AI.exe --clobber

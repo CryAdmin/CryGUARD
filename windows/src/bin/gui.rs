@@ -1,18 +1,19 @@
-//! CryGUARD.exe — окно «Блокировка без VPN» и глаз в трее.
+//! CryVpn_Guard_AI.exe — окно «CryVPN Guard AI» и глаз в трее.
 //!
-//! По умолчанию блокирует без VPN только Claude и VS Code (их программы и
-//! адреса Anthropic), остальной интернет не трогает. Режим «весь интернет» —
-//! `cryguard-ctl mode all`.
+//! По умолчанию без VPN закрывает только ИИ: Claude, ChatGPT / Codex и
+//! Copilot (их адреса для любой программы и программы Claude), остальной
+//! интернет не трогает. Режим «весь интернет» — `cryguard-ctl mode all`.
 //!
 //! Большая кнопка: зелёная «ВКЛЮЧЕНО» / красная «ВЫКЛЮЧЕНО». Глаз показывает
-//! состояние: зелёный — интернет только через VPN, красный — защита включена,
-//! а VPN нет (интернета нет), серый перечёркнутый — защита выключена.
+//! состояние: зелёный — ИИ идёт через VPN, красный — защита включена, а VPN
+//! нет (ИИ закрыт), серый перечёркнутый — защита выключена. Сверху —
+//! плашка нашего VPN-бота в Telegram.
 //!
 //! Права администратора окну не нужны: включает и выключает служба CryGUARD
-//! (см. ipc.rs). Закрыл окно — глаз остаётся в трее; «Выход» в меню трея
+//! (см. ipc.rs). Закрыл окно — глаз остаётся в трее; «Закрыть» в меню трея
 //! закрывает только окно, защиту он не трогает.
 //!
-//! `CryGUARD.exe --tray` — запуститься свёрнутым в трей (так при входе в Windows).
+//! `CryVpn_Guard_AI.exe --tray` — запуститься свёрнутым в трей (так при входе в Windows).
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![allow(non_snake_case)]
@@ -33,7 +34,8 @@ mod win {
     use std::collections::HashMap;
 
     use cryguard::state::{self, Mode};
-    use cryguard::{incy, ipc, net, wide};
+    use cryguard::clients::{self, Client};
+    use cryguard::{ipc, net, wide};
     use windows_sys::core::PCWSTR;
     use windows_sys::Win32::Foundation::*;
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -52,12 +54,19 @@ mod win {
     /// Мышь ушла из окна (в windows-sys эта константа — в модуле Controls).
     const WM_MOUSELEAVE: u32 = 0x02A3;
 
+    const NAME: &str = "CryVPN Guard AI";
+    const BOT_URL: &str = "https://t.me/CryingVPN_bot";
+
     // Размеры в точках при 100% масштабе.
     const W: i32 = 380;
-    const H: i32 = 500;
+    const H: i32 = 590;
     const BTN_W: i32 = 230;
     const BTN_H: i32 = 160;
-    const BTN_Y: i32 = 222;
+    const BTN_Y: i32 = 282;
+    /// Плашка бота сверху: отступ по краям, верх, высота.
+    const BAN_X: i32 = 16;
+    const BAN_Y: i32 = 14;
+    const BAN_H: i32 = 38;
 
     const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
         r as u32 | (g as u32) << 8 | (b as u32) << 16
@@ -72,8 +81,12 @@ mod win {
     const GRAY: COLORREF = rgb(0x4B, 0x55, 0x63);
     const DOT_GREEN: COLORREF = rgb(0x34, 0xE6, 0x8C);
     const DOT_RED: COLORREF = rgb(0xF0, 0x4E, 0x4E);
+    const FAINT: COLORREF = rgb(0x6E, 0x78, 0x89);
     const LINK: COLORREF = rgb(0x6C, 0xB6, 0xFF);
     const ERROR: COLORREF = rgb(0xFF, 0x7A, 0x7A);
+    const BANNER: COLORREF = rgb(0x18, 0x1F, 0x2C);
+    const BANNER_HOVER: COLORREF = rgb(0x1E, 0x28, 0x39);
+    const TELEGRAM: COLORREF = rgb(0x2A, 0xAB, 0xEE);
 
     const ICON_ON: u16 = 2;
     const ICON_ALERT: u16 = 3;
@@ -83,10 +96,15 @@ mod win {
         /// Включена ли защита. `None` — служба не отвечает.
         on: Option<bool>,
         vpn: bool,
+        /// VPN-клиент работает системным прокси, без туннеля.
+        proxy: bool,
         mode: Mode,
+        /// Какой VPN-клиент открывать кнопкой.
+        client: Option<Client>,
         error: Option<String>,
         busy: bool,
         hover: bool,
+        hover_banner: bool,
         pressed: bool,
         tracking: bool,
         keyboard: bool,
@@ -104,10 +122,13 @@ mod win {
             Ui {
                 on: None,
                 vpn: false,
+                proxy: false,
                 mode: Mode::Claude,
+                client: None,
                 error: None,
                 busy: false,
                 hover: false,
+                hover_banner: false,
                 pressed: false,
                 tracking: false,
                 keyboard: false,
@@ -139,9 +160,14 @@ mod win {
 
     pub fn main() {
         let tray_only = std::env::args().any(|a| a == "--tray");
+        let args: Vec<String> = std::env::args().collect();
+        let snap_dir = args.iter().position(|a| a == "--snapshot").and_then(|i| args.get(i + 1).cloned());
         let class = wide(CLASS);
 
         // Одна копия: вторая просто показывает окно первой.
+        if snap_dir.is_some() {
+            return snapshot_main(&class, snap_dir.as_deref().unwrap_or("."));
+        }
         let mutex_name = wide("Local\\CryGUARD-window");
         // SAFETY: имя с нулём; мьютекс живёт до конца процесса.
         unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
@@ -180,7 +206,7 @@ mod win {
         // SAFETY: описание класса живо до конца вызова.
         unsafe { RegisterClassExW(&wc) };
 
-        let title = wide("CryGUARD — блокировка без VPN");
+        let title = wide(NAME);
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         // SAFETY: класс зарегистрирован выше.
         let hwnd = unsafe {
@@ -226,6 +252,37 @@ mod win {
         }
     }
 
+    /// Скрытое окно только для `--snapshot` — без трея, мьютекса и показа.
+    fn snapshot_main(class: &[u16], dir: &str) {
+        let hi = hinstance();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfnWndProc: Some(DefWindowProcW),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hi,
+            hIcon: std::ptr::null_mut(),
+            hCursor: std::ptr::null_mut(),
+            hbrBackground: std::ptr::null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class.as_ptr(),
+            hIconSm: std::ptr::null_mut(),
+        };
+        // SAFETY: описание класса живо до конца вызова; окно не показываем.
+        let hwnd = unsafe {
+            RegisterClassExW(&wc);
+            CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_OVERLAPPED | WS_CAPTION, 0, 0, W, H, std::ptr::null_mut(), std::ptr::null_mut(), hi, std::ptr::null())
+        };
+        if hwnd.is_null() {
+            return;
+        }
+        fit_and_center(hwnd);
+        snapshot(hwnd, dir);
+        // SAFETY: окно наше.
+        unsafe { DestroyWindow(hwnd) };
+    }
+
     fn dpi(hwnd: HWND) -> i32 {
         // SAFETY: окно наше.
         let d = unsafe { GetDpiForWindow(hwnd) } as i32;
@@ -258,6 +315,7 @@ mod win {
             u.shown_at = Some(std::time::Instant::now());
             u.keyboard = false;
             u.pressed = false;
+            u.client = clients::find();
         });
         // SAFETY: окно наше.
         unsafe {
@@ -274,12 +332,15 @@ mod win {
             Some("off") => Some(false),
             _ => None,
         };
-        let vpn = net::vpn_up();
+        let tunnel = net::vpn_up();
+        let proxy = !tunnel && net::local_proxy();
+        let vpn = tunnel || proxy;
         let mode = state::mode();
         let changed = with(|u| {
-            let c = u.on != on || u.vpn != vpn || u.mode != mode;
+            let c = u.on != on || u.vpn != vpn || u.proxy != proxy || u.mode != mode;
             u.on = on;
             u.vpn = vpn;
+            u.proxy = proxy;
             u.mode = mode;
             c
         });
@@ -311,25 +372,34 @@ mod win {
 
     fn tooltip(on: Option<bool>, vpn: bool, mode: Mode) -> &'static str {
         match (on, mode) {
-            (Some(true), Mode::Claude) if vpn => "CryGUARD: Claude и VS Code — только через VPN",
-            (Some(true), Mode::Claude) => "CryGUARD: VPN нет — Claude и VS Code отключены",
-            (Some(true), Mode::All) if vpn => "CryGUARD: защита включена, интернет только через VPN",
-            (Some(true), Mode::All) => "CryGUARD: защита включена, VPN нет — интернета нет",
-            (Some(false), _) => "CryGUARD: защита выключена",
-            (None, _) => "CryGUARD: служба не отвечает",
+            (Some(true), Mode::Claude) if vpn => "CryVPN Guard AI: ИИ только через VPN",
+            (Some(true), Mode::Claude) => "CryVPN Guard AI: VPN нет — ИИ закрыт",
+            (Some(true), Mode::All) if vpn => "CryVPN Guard AI: интернет только через VPN",
+            (Some(true), Mode::All) => "CryVPN Guard AI: VPN нет — интернета нет",
+            (Some(false), _) => "CryVPN Guard AI: защита выключена",
+            (None, _) => "CryVPN Guard AI: служба не отвечает",
         }
     }
 
-    /// Пояснение под заголовком.
-    fn subtitle(on: Option<bool>, vpn: bool, mode: Mode) -> &'static str {
+    /// Пояснение под заголовком (переносится на вторую строку).
+    fn subtitle(on: Option<bool>, vpn: bool, proxy: bool, mode: Mode) -> &'static str {
         match (on, mode) {
-            (Some(true), Mode::Claude) if vpn => "Claude и VS Code — только через VPN",
-            (Some(true), Mode::Claude) => "VPN нет — Claude и VS Code отключены",
-            (Some(false), Mode::Claude) => "Claude и VS Code работают и без VPN",
+            (Some(true), Mode::Claude) if proxy => "ИИ идёт через прокси VPN.\nДля терминала включи в клиенте TUN",
+            (Some(true), Mode::Claude) if vpn => "ИИ работает только через VPN",
+            (Some(true), Mode::Claude) => "VPN нет — ИИ закрыт.\nОстальной интернет работает",
+            (Some(false), Mode::Claude) => "ИИ работает и без VPN",
             (Some(true), Mode::All) if vpn => "Интернет идёт только через VPN",
-            (Some(true), Mode::All) => "Интернета нет — подключи VPN в incy",
+            (Some(true), Mode::All) => "Интернета нет — подключи VPN",
             (Some(false), Mode::All) => "Интернет работает и без VPN",
-            (None, _) => "Переустановите CryGUARD: install.ps1",
+            (None, _) => "Переустанови CryVPN Guard AI",
+        }
+    }
+
+    /// Мелкая строка под кнопкой: что именно под защитой.
+    fn coverage(mode: Mode) -> &'static str {
+        match mode {
+            Mode::Claude => "Под защитой Claude, ChatGPT / Codex и Copilot\nв приложениях, VS Code, терминале и браузере",
+            Mode::All => "Под защитой весь интернет,\nкроме локальной сети и ядра VPN",
         }
     }
 
@@ -358,6 +428,10 @@ mod win {
         with(|u| u.tray_icon = id);
     }
 
+    fn banner_rect(hwnd: HWND) -> RECT {
+        RECT { left: sc(hwnd, BAN_X), top: sc(hwnd, BAN_Y), right: sc(hwnd, W - BAN_X), bottom: sc(hwnd, BAN_Y + BAN_H) }
+    }
+
     fn button_rect(hwnd: HWND) -> RECT {
         let (w, h, y) = (sc(hwnd, BTN_W), sc(hwnd, BTN_H), sc(hwnd, BTN_Y));
         let x = (sc(hwnd, W) - w) / 2;
@@ -381,10 +455,10 @@ mod win {
         let want_on = on != Some(true);
         if want_on && !vpn {
             let text = wide(match mode {
-                Mode::Claude => "VPN сейчас не подключён.\n\nПосле включения защиты Claude и VS Code не будут работать, пока не подключишь VPN в incy. Остальной интернет продолжит работать.\n\nВключить защиту?",
-                Mode::All => "VPN сейчас не подключён.\n\nПосле включения защиты интернета не будет, пока не подключишь VPN в incy.\n\nВключить защиту?",
+                Mode::Claude => "VPN сейчас не подключён.\n\nПосле включения защиты Claude, ChatGPT и Copilot не будут работать, пока не подключишь VPN. Остальной интернет продолжит работать.\n\nВключить защиту?",
+                Mode::All => "VPN сейчас не подключён.\n\nПосле включения защиты интернета не будет, пока не подключишь VPN.\n\nВключить защиту?",
             });
-            let cap = wide("CryGUARD");
+            let cap = wide(NAME);
             // SAFETY: строки с нулём.
             let r = unsafe { MessageBoxW(hwnd, text.as_ptr(), cap.as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) };
             if r != IDYES {
@@ -401,7 +475,7 @@ mod win {
         let error = match answer.as_deref() {
             Some("on") | Some("off") => None,
             Some(other) => Some(format!("Не получилось: {}", other.trim_start_matches("err "))),
-            None => Some("Служба CryGUARD не отвечает. Переустановите: install.ps1".to_string()),
+            None => Some("Служба защиты не отвечает — переустанови программу".to_string()),
         };
         with(|u| {
             u.busy = false;
@@ -410,31 +484,42 @@ mod win {
         refresh(hwnd, true);
     }
 
-    fn open_incy(hwnd: HWND) {
-        let Some(exe) = incy::incy_exe() else {
-            with(|u| u.error = Some("incy не найден — открой его вручную".into()));
-            // SAFETY: окно наше.
-            unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
-            return;
-        };
+    fn open(hwnd: HWND, target: &str) {
         let verb = wide("open");
-        let file = wide(&exe.to_string_lossy());
+        let file = wide(target);
         // SAFETY: строки с нулём.
         unsafe { ShellExecuteW(hwnd, verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
     }
 
+    fn open_client(hwnd: HWND) {
+        let target = with(|u| u.client.as_ref().map(|c| c.target.to_string_lossy().into_owned()));
+        match target {
+            Some(t) => open(hwnd, &t),
+            None => {
+                with(|u| u.error = Some("VPN-клиент не найден — открой его вручную".into()));
+                // SAFETY: окно наше.
+                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+            }
+        }
+    }
+
     fn menu(hwnd: HWND) {
-        let on = with(|u| u.on);
+        with(|u| u.client = clients::find());
+        let (on, client) = with(|u| (u.on, u.client.as_ref().map(|c| c.name)));
         // SAFETY: меню создаём и уничтожаем здесь же.
         unsafe {
             let m = CreatePopupMenu();
-            let open = wide("Открыть CryGUARD");
+            let open_ = wide(&format!("Открыть {NAME}"));
             let sw = wide(if on == Some(true) { "Выключить защиту" } else { "Включить защиту" });
-            let incy_ = wide("Открыть incy");
+            let cl = wide(&format!("Открыть {}", client.unwrap_or("VPN")));
+            let bot = wide("Наш VPN-бот в Telegram");
             let quit = wide("Закрыть окно и значок (защита останется)");
-            AppendMenuW(m, MF_STRING, 1, open.as_ptr());
+            AppendMenuW(m, MF_STRING, 1, open_.as_ptr());
             AppendMenuW(m, MF_STRING, 2, sw.as_ptr());
-            AppendMenuW(m, MF_STRING, 3, incy_.as_ptr());
+            if client.is_some() {
+                AppendMenuW(m, MF_STRING, 3, cl.as_ptr());
+            }
+            AppendMenuW(m, MF_STRING, 5, bot.as_ptr());
             AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(m, MF_STRING, 4, quit.as_ptr());
             let mut pt = POINT { x: 0, y: 0 };
@@ -445,7 +530,8 @@ mod win {
             match cmd {
                 1 => show(hwnd),
                 2 => toggle(hwnd),
-                3 => open_incy(hwnd),
+                3 => open_client(hwnd),
+                5 => open(hwnd, BOT_URL),
                 4 => {
                     DestroyWindow(hwnd);
                 }
@@ -484,9 +570,11 @@ mod win {
             WM_MOUSEMOVE => {
                 let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
                 let hover = inside(&button_rect(hwnd), x, y);
+                let hover_banner = inside(&banner_rect(hwnd), x, y);
                 let (changed, tracking) = with(|u| {
-                    let c = u.hover != hover;
+                    let c = u.hover != hover || u.hover_banner != hover_banner;
                     u.hover = hover;
+                    u.hover_banner = hover_banner;
                     let t = u.tracking;
                     u.tracking = true;
                     (c, t)
@@ -508,6 +596,7 @@ mod win {
             WM_MOUSELEAVE => {
                 with(|u| {
                     u.hover = false;
+                    u.hover_banner = false;
                     u.tracking = false;
                 });
                 InvalidateRect(hwnd, std::ptr::null(), 0);
@@ -519,7 +608,7 @@ mod win {
                 ScreenToClient(hwnd, &mut pt);
                 let link = with(|u| u.link);
                 if (lp & 0xFFFF) as u32 == HTCLIENT
-                    && (inside(&button_rect(hwnd), pt.x, pt.y) || inside(&link, pt.x, pt.y))
+                    && (inside(&button_rect(hwnd), pt.x, pt.y) || inside(&link, pt.x, pt.y) || inside(&banner_rect(hwnd), pt.x, pt.y))
                 {
                     SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND));
                     return 1;
@@ -546,7 +635,9 @@ mod win {
                 if pressed && inside(&button_rect(hwnd), x, y) && settled(500) {
                     toggle(hwnd);
                 } else if inside(&with(|u| u.link), x, y) {
-                    open_incy(hwnd);
+                    open_client(hwnd);
+                } else if inside(&banner_rect(hwnd), x, y) && settled(500) {
+                    open(hwnd, BOT_URL);
                 }
                 0
             }
@@ -677,33 +768,72 @@ mod win {
             let dc = CreateCompatibleDC(hdc);
             let bmp = CreateCompatibleBitmap(hdc, cw, ch);
             let old_bmp = SelectObject(dc, bmp);
+            draw(hwnd, dc, &client);
+            BitBlt(hdc, 0, 0, cw, ch, dc, 0, 0, SRCCOPY);
+            SelectObject(dc, old_bmp);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            EndPaint(hwnd, &ps);
+        }
+    }
+
+    /// Нарисовать всё окно в контекст `dc` (в памяти).
+    unsafe fn draw(hwnd: HWND, dc: HDC, client: &RECT) {
+        {
+            let (cw, ch) = (client.right, client.bottom);
             SetBkMode(dc, TRANSPARENT as i32);
 
             let bg = CreateSolidBrush(BG);
-            FillRect(dc, &client, bg);
+            FillRect(dc, client, bg);
             DeleteObject(bg);
 
-            let (on, vpn, busy, hover, pressed, keyboard, error, mode) =
-                with(|u| (u.on, u.vpn, u.busy, u.hover, u.pressed, u.keyboard, u.error.clone(), u.mode));
+            let (on, vpn, proxy, busy, hover, hover_banner, pressed, keyboard, error, mode, client) = with(|u| {
+                (
+                    u.on,
+                    u.vpn,
+                    u.proxy,
+                    u.busy,
+                    u.hover,
+                    u.hover_banner,
+                    u.pressed,
+                    u.keyboard,
+                    u.error.clone(),
+                    u.mode,
+                    u.client.as_ref().map(|c| c.name),
+                )
+            });
+
+            // Плашка бота: спокойная, но заметная.
+            let ban = banner_rect(hwnd);
+            fill_round(dc, &ban, sc(hwnd, 14), if hover_banner { BANNER_HOVER } else { BANNER });
+            let pad = sc(hwnd, 12);
+            let f_plane = font(hwnd, 15, 400, "Segoe MDL2 Assets");
+            let mut r = RECT { left: ban.left + pad, top: ban.top, right: ban.left + pad + sc(hwnd, 20), bottom: ban.bottom };
+            text(dc, &f_plane, TELEGRAM, "\u{E724}", &mut r, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+            let f_ban = font(hwnd, 13, 400, "Segoe UI");
+            let mut r = RECT { left: ban.left + pad + sc(hwnd, 28), top: ban.top, right: ban.right - pad, bottom: ban.bottom };
+            text(dc, &f_ban, MUTED, "Наш VPN-бот", &mut r, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            let f_ban_link = font(hwnd, 13, 600, "Segoe UI");
+            let mut r = RECT { left: ban.left + pad, top: ban.top, right: ban.right - pad, bottom: ban.bottom };
+            text(dc, &f_ban_link, LINK, "@CryingVPN_bot  \u{203A}", &mut r, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
 
             // Глаз.
             let eye = sc(hwnd, 104);
             let ex = (cw - eye) / 2;
-            DrawIconEx(dc, ex, sc(hwnd, 22), icon(hwnd, eye_id(on, vpn), eye), eye, eye, 0, std::ptr::null_mut(), DI_NORMAL);
+            DrawIconEx(dc, ex, sc(hwnd, 68), icon(hwnd, eye_id(on, vpn), eye), eye, eye, 0, std::ptr::null_mut(), DI_NORMAL);
 
-            // Заголовок и пояснение.
+            // Заголовок и пояснение (до двух строк).
             let title = match on {
                 Some(true) => "Защита включена",
                 Some(false) => "Защита выключена",
                 None => "Служба не отвечает",
             };
-            let subtitle = subtitle(on, vpn, mode);
             let f_title = font(hwnd, 26, 700, "Segoe UI");
             let f_sub = font(hwnd, 15, 400, "Segoe UI");
-            let mut r = RECT { left: 0, top: sc(hwnd, 136), right: cw, bottom: sc(hwnd, 174) };
+            let mut r = RECT { left: 0, top: sc(hwnd, 180), right: cw, bottom: sc(hwnd, 218) };
             text(dc, &f_title, TEXT, title, &mut r, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-            let mut r = RECT { left: 0, top: sc(hwnd, 176), right: cw, bottom: sc(hwnd, 202) };
-            text(dc, &f_sub, MUTED, subtitle, &mut r, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+            let mut r = RECT { left: sc(hwnd, 22), top: sc(hwnd, 222), right: cw - sc(hwnd, 22), bottom: sc(hwnd, 272) };
+            text(dc, &f_sub, MUTED, subtitle(on, vpn, proxy, mode), &mut r, DT_CENTER | DT_WORDBREAK);
 
             // Кнопка.
             let b = button_rect(hwnd);
@@ -740,45 +870,112 @@ mod win {
             let mut r = RECT { left: br.left, top: br.top + sc(hwnd, 92), right: br.right, bottom: br.top + sc(hwnd, 128) };
             text(dc, &f_btn, TEXT, label, &mut r, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
 
-            // Строка о VPN: точка, текст, ссылка «Открыть incy».
+            // Что под защитой — мелко.
+            let f_note = font(hwnd, 12, 400, "Segoe UI");
+            let mut r = RECT { left: sc(hwnd, 34), top: sc(hwnd, 456), right: cw - sc(hwnd, 34), bottom: sc(hwnd, 494) };
+            text(dc, &f_note, FAINT, coverage(mode), &mut r, DT_CENTER | DT_WORDBREAK);
+
+            // Строка о VPN: точка, текст, ссылка «Открыть <клиент>».
             let f_small = font(hwnd, 14, 400, "Segoe UI");
-            let vpn_text = if vpn { "VPN работает" } else { "VPN не включён" };
-            let link_text = "Открыть incy";
+            let vpn_text = match (vpn, proxy) {
+                (true, true) => "VPN работает (прокси)",
+                (true, false) => "VPN работает",
+                _ => "VPN не включён",
+            };
+            let link_text = client.filter(|_| !vpn).map(|n| format!("Открыть {n}"));
             let gap = sc(hwnd, 10);
             let dot_d = sc(hwnd, 10);
             let tw = text_width(dc, &f_small, vpn_text);
-            let lw = if vpn { 0 } else { gap + text_width(dc, &f_small, link_text) };
+            let f_link = font(hwnd, 14, 600, "Segoe UI");
+            let lw = link_text.as_deref().map_or(0, |t| gap + text_width(dc, &f_link, t));
             let total = dot_d + sc(hwnd, 8) + tw + lw;
             let x0 = (cw - total) / 2;
-            let y = sc(hwnd, 412);
+            let y = sc(hwnd, 506);
             let line_h = sc(hwnd, 22);
             dot(dc, x0 + dot_d / 2, y + line_h / 2, dot_d / 2, if vpn { DOT_GREEN } else { DOT_RED });
             let tx = x0 + dot_d + sc(hwnd, 8);
             let mut r = RECT { left: tx, top: y, right: tx + tw + 2, bottom: y + line_h };
             text(dc, &f_small, TEXT, vpn_text, &mut r, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-            let link = if vpn {
-                RECT { left: 0, top: 0, right: 0, bottom: 0 }
-            } else {
-                let lx = tx + tw + gap;
-                let f_link = font(hwnd, 14, 600, "Segoe UI");
-                let mut r = RECT { left: lx, top: y, right: lx + lw, bottom: y + line_h };
-                text(dc, &f_link, LINK, link_text, &mut r, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-                r
+            let link = match link_text.as_deref() {
+                Some(t) => {
+                    let lx = tx + tw + gap;
+                    let mut r = RECT { left: lx, top: y, right: lx + lw, bottom: y + line_h };
+                    text(dc, &f_link, LINK, t, &mut r, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                    r
+                }
+                None => RECT { left: 0, top: 0, right: 0, bottom: 0 },
             };
             with(|u| u.link = link);
 
             // Ошибка, если была.
             if let Some(e) = error {
                 let f_err = font(hwnd, 12, 400, "Segoe UI");
-                let mut r = RECT { left: sc(hwnd, 20), top: sc(hwnd, 442), right: cw - sc(hwnd, 20), bottom: ch - sc(hwnd, 6) };
+                let mut r = RECT { left: sc(hwnd, 20), top: sc(hwnd, 538), right: cw - sc(hwnd, 20), bottom: ch - sc(hwnd, 6) };
                 text(dc, &f_err, ERROR, &e, &mut r, DT_CENTER | DT_WORDBREAK);
             }
-
-            BitBlt(hdc, 0, 0, cw, ch, dc, 0, 0, SRCCOPY);
-            SelectObject(dc, old_bmp);
-            DeleteObject(bmp);
-            DeleteDC(dc);
-            EndPaint(hwnd, &ps);
         }
+    }
+
+    /// `--snapshot <папка>`: нарисовать окно в нескольких состояниях в .bmp,
+    /// не показывая его на экране (для проверки вёрстки).
+    fn snapshot(hwnd: HWND, dir: &str) {
+        let states: [(&str, Option<bool>, bool, bool, Option<&str>); 5] = [
+            ("on-vpn", Some(true), true, false, None),
+            ("on-novpn", Some(true), false, false, Some("CryVPN")),
+            ("off", Some(false), false, false, Some("CryVPN")),
+            ("on-proxy", Some(true), true, true, None),
+            ("noservice", None, false, false, None),
+        ];
+        let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: окно наше (скрытое).
+        unsafe { GetClientRect(hwnd, &mut client) };
+        let (w, h) = (client.right, client.bottom);
+        for (name, on, vpn, proxy, cl) in states {
+            with(|u| {
+                u.on = on;
+                u.vpn = vpn;
+                u.proxy = proxy;
+                u.mode = Mode::Claude;
+                u.client = cl.map(|n| Client { name: if n == "CryVPN" { "CryVPN" } else { "VPN" }, target: Default::default() });
+                u.error = (name == "noservice").then(|| "Служба защиты не отвечает — переустанови программу".to_string());
+            });
+            // SAFETY: контексты и картинку создаём и освобождаем здесь же.
+            unsafe {
+                let screen = GetDC(std::ptr::null_mut());
+                let dc = CreateCompatibleDC(screen);
+                let bmp = CreateCompatibleBitmap(screen, w, h);
+                let old = SelectObject(dc, bmp);
+                draw(hwnd, dc, &client);
+                SelectObject(dc, old);
+                save_bmp(dc, bmp, w, h, &format!("{dir}\\{name}.bmp"));
+                DeleteObject(bmp);
+                DeleteDC(dc);
+                ReleaseDC(std::ptr::null_mut(), screen);
+            }
+        }
+    }
+
+    unsafe fn save_bmp(dc: HDC, bmp: HBITMAP, w: i32, h: i32, path: &str) {
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        GetDIBits(dc, bmp, 0, h as u32, px.as_mut_ptr() as *mut _, &mut bi, DIB_RGB_COLORS);
+        let mut f = Vec::with_capacity(54 + px.len());
+        f.extend_from_slice(b"BM");
+        f.extend_from_slice(&((54 + px.len()) as u32).to_le_bytes());
+        f.extend_from_slice(&[0; 4]);
+        f.extend_from_slice(&54u32.to_le_bytes());
+        f.extend_from_slice(&40u32.to_le_bytes());
+        f.extend_from_slice(&w.to_le_bytes());
+        f.extend_from_slice(&(-h).to_le_bytes());
+        f.extend_from_slice(&1u16.to_le_bytes());
+        f.extend_from_slice(&32u16.to_le_bytes());
+        f.extend_from_slice(&[0; 24]);
+        f.extend_from_slice(&px);
+        let _ = std::fs::write(path, f);
     }
 }

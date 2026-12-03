@@ -1,16 +1,16 @@
 [package]
 name = "cryguard"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
-description = "CryGUARD для Windows — блокировка интернета без VPN"
+description = "CryVPN Guard AI для Windows — Claude, ChatGPT и Copilot только через VPN"
 license = "MIT"
 publish = false
 
 # Две программы из одного кода:
-# - CryGUARD.exe     — окно с кнопкой и глаз в трее (без консоли);
-# - cryguard-ctl.exe — служба от SYSTEM и команды on/off/status из терминала.
+# - CryVpn_Guard_AI.exe — окно с кнопкой и глаз в трее (без консоли);
+# - cryguard-ctl.exe    — служба от SYSTEM и команды on/off/status из терминала.
 [[bin]]
-name = "CryGUARD"
+name = "CryVpn_Guard_AI"
 path = "src/bin/gui.rs"
 
 [[bin]]
