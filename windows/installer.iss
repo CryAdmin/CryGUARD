@@ -68,6 +68,10 @@ Filename: "{app}\cryguard-ctl.exe"; Parameters: "install"; StatusMsg: "Запу�
 Filename: "{app}\CryVpn_Guard_AI.exe"; Description: "Открыть CryVPN Guard AI"; \
   Flags: postinstall nowait runasoriginaluser skipifsilent
 
+[UninstallDelete]
+; Папка программы — даже если в ней что-то осталось после удаления файлов.
+Type: dirifempty; Name: "{app}"
+
 [UninstallRun]
 Filename: "{app}\cryguard-ctl.exe"; Parameters: "uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "CryGuardUninstall"
 

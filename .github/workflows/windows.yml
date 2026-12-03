@@ -48,8 +48,7 @@ jobs:
         run: |
           $sum = (Get-FileHash dist/CryVpn_Guard_AI.exe -Algorithm SHA256).Hash.ToLower()
           $tag = "${{ github.ref_name }}"
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --title "CryVPN Guard AI $tag" --notes "Windows: CryVpn_Guard_AI.exe — SHA-256 $sum"
-          }
+          # Выпуск мог уже создать сборщик для Мака — тогда просто докладываем файл.
+          gh release create $tag --title "CryVPN Guard AI $tag" --notes "Windows: CryVpn_Guard_AI.exe — SHA-256 $sum" 2>$null
+          $global:LASTEXITCODE = 0
           gh release upload $tag dist/CryVpn_Guard_AI.exe --clobber

@@ -10,6 +10,10 @@
 #   cry-killswitch off      выключить
 #   cry-killswitch status   on / off
 #   cry-killswitch reapply  (для службы) вернуть правила и обновить адреса
+#   cry-killswitch uninstall  выключить и удалить CryVPN Guard AI целиком
+#
+# Лежит в /Library/PrivilegedHelperTools/com.cry.killswitch (папка только для root);
+# кнопка в приложении зовёт его через sudo без пароля (/etc/sudoers.d/cry-killswitch).
 
 set -u
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -112,6 +116,18 @@ case "${1:-}" in
       echo off
     fi
     ;;
+  uninstall)
+    rm -f "$STATE"
+    pfctl -q -a "$ANCHOR" -F all >/dev/null 2>&1
+    if [ -s "$TOKEN" ]; then pfctl -q -X "$(cat "$TOKEN")" >/dev/null 2>&1; fi
+    rm -f "$TOKEN" "$IFS_FILE" "$RESOLVED"
+    launchctl bootout system/com.cry.killswitch >/dev/null 2>&1
+    rm -f /Library/LaunchDaemons/com.cry.killswitch.plist /etc/sudoers.d/cry-killswitch
+    rm -rf "/Applications/CryVPN Guard AI.app" "/Applications/Блокировка VPN.app" /Applications/CryKillSwitch.app
+    pkgutil --forget com.cry.guard.ai >/dev/null 2>&1
+    rm -f /usr/local/bin/cry-killswitch /Library/PrivilegedHelperTools/com.cry.killswitch
+    echo removed
+    ;;
   *)
-    echo "использование: $0 on|off|status|reapply" >&2; exit 2 ;;
+    echo "использование: $0 on|off|status|reapply|uninstall" >&2; exit 2 ;;
 esac

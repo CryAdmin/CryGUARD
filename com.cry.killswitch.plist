@@ -4,7 +4,7 @@
 <dict>
   <key>Label</key><string>com.cry.killswitch</string>
   <key>ProgramArguments</key>
-  <array><string>/usr/local/bin/cry-killswitch</string><string>reapply</string></array>
+  <array><string>/Library/PrivilegedHelperTools/com.cry.killswitch</string><string>reapply</string></array>
   <key>RunAtLoad</key><true/>
   <key>StartInterval</key><integer>15</integer>
 </dict>
