@@ -71,8 +71,9 @@ struct ContentView: View {
     var symbol: String { !m.on ? "eye.slash" : (m.vpn ? "eye.fill" : "eye.trianglebadge.exclamationmark.fill") }
     var title: String { m.on ? "Защита включена" : "Защита выключена" }
     var subtitle: String {
-        if !m.on { return "Интернет работает и без VPN" }
-        return m.vpn ? "Интернет идёт только через VPN" : "Интернета нет — включи VPN в incy"
+        if !m.on { return "Claude и ИИ работают и без VPN" }
+        return m.vpn ? "Claude и ИИ идут только через VPN"
+                     : "Claude и ИИ заблокированы — включи VPN в incy.\nОстальной интернет работает."
     }
 
     var body: some View {
@@ -82,7 +83,9 @@ struct ContentView: View {
                 .foregroundStyle(color)
                 .frame(height: 100)
             Text(title).font(.system(size: 26, weight: .bold))
-            Text(subtitle).font(.system(size: 15)).foregroundStyle(.secondary)
+            Text(subtitle).font(.system(size: 15)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text("Под защитой: Claude, ChatGPT / Codex, Copilot — в приложениях, VS Code, терминале и браузере")
+                .font(.system(size: 11)).foregroundStyle(.tertiary).multilineTextAlignment(.center)
 
             Button(action: m.toggle) {
                 VStack(spacing: 8) {
@@ -118,7 +121,7 @@ final class App: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable],
                           backing: .buffered, defer: false)
-        window.title = "Блокировка без VPN"
+        window.title = "CryGUARD — ИИ только через VPN"
         window.contentView = NSHostingView(rootView: ContentView(m: model))
         window.isReleasedWhenClosed = false
         window.center()

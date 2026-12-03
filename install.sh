@@ -14,10 +14,11 @@ rm -f "$T"
 install -o root -g wheel -m 644 com.cry.killswitch.plist /Library/LaunchDaemons/com.cry.killswitch.plist
 launchctl bootout system/com.cry.killswitch 2>/dev/null || true
 launchctl bootstrap system /Library/LaunchDaemons/com.cry.killswitch.plist
+pkill -x CryKillSwitch || true
 rm -rf "/Applications/CryKillSwitch.app" "/Applications/Блокировка VPN.app"
 cp -R "Блокировка VPN.app" /Applications/
 chown -R "$U":staff "/Applications/Блокировка VPN.app"
 /usr/local/bin/cry-killswitch on
 sudo -u "$U" open "/Applications/Блокировка VPN.app"
-echo "Готово. Блокировка ВКЛЮЧЕНА: интернет идёт только через VPN, в том числе после перезагрузки."
+echo "Готово. Защита ВКЛЮЧЕНА: Claude, ChatGPT/Codex и Copilot ходят только через VPN, остальной интернет — как обычно."
 echo "Приложение «Блокировка VPN» (глаз) — в Программах и в строке меню."
