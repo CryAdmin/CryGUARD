@@ -65,8 +65,11 @@ Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 Filename: "{app}\cryguard-ctl.exe"; Parameters: "install"; StatusMsg: "Запускаю службу..."; \
   Flags: runhidden waituntilterminated
-Filename: "{app}\CryVpn_Guard_AI.exe"; Description: "Открыть CryVPN Guard AI"; \
-  Flags: postinstall nowait runasoriginaluser skipifsilent
+; Окно — через Проводник: он работает от обычного пользователя, и программа откроется
+; без прав администратора. Не runasoriginaluser: тот идёт через второй процесс
+; установщика, и его ломают антивирусы («CallSpawnServer: Unexpected response: $0»).
+Filename: "{win}\explorer.exe"; Parameters: """{app}\CryVpn_Guard_AI.exe"""; Description: "Открыть CryVPN Guard AI"; \
+  Flags: postinstall nowait skipifsilent runascurrentuser
 
 [UninstallDelete]
 ; Папка программы — даже если в ней что-то осталось после удаления файлов.
