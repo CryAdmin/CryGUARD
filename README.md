@@ -109,7 +109,7 @@ sudo ./uninstall.sh
 - любой запущенный `claude.exe` и `Code.exe`.
 
 Адреса Anthropic — из [официального списка](https://platform.claude.com/docs/en/api/ip-addresses):
-`160.79.104.0/21`, `153.61.208.0/20`, `2607:6bc0::/48`. Claude Code, запущенный через `node`, и claude.ai
+`160.79.104.0/21`, `153.61.208.0/20`, `153.61.224.0/22`, `2607:6bc0::/48`. Claude Code, запущенный через `node`, и claude.ai
 в браузере закрываются по ним.
 
 ## Как это работает

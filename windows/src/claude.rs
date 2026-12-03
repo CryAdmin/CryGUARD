@@ -26,11 +26,13 @@ use std::path::{Path, PathBuf};
 use crate::{incy, state};
 
 /// Адреса Anthropic, IPv4: (адрес, маска). Диапазоны из
-/// https://platform.claude.com/docs/en/api/ip-addresses — входящие и
-/// исходящие вместе: 160.79.104.0/21 и 153.61.208.0/20.
-pub const ANTHROPIC_V4: [(u32, u32); 2] = [
+/// https://platform.claude.com/docs/en/api/ip-addresses — входящие
+/// (160.79.104.0/23, 153.61.224.0/22) и исходящие (160.79.104.0/21,
+/// 153.61.208.0/20). 153.61.224.0/22 в 153.61.208.0/20 не входит.
+pub const ANTHROPIC_V4: [(u32, u32); 3] = [
     (0xA04F_6800, 0xFFFF_F800), // 160.79.104.0/21
     (0x993D_D000, 0xFFFF_F000), // 153.61.208.0/20
+    (0x993D_E000, 0xFFFF_FC00), // 153.61.224.0/22
 ];
 
 /// Адреса Anthropic, IPv6: 2607:6bc0::/48.
@@ -151,6 +153,8 @@ mod tests {
         assert!(inside(ip(160, 79, 111, 255)));
         assert!(!inside(ip(160, 79, 112, 0)));
         assert!(inside(ip(153, 61, 224, 1)));
+        assert!(inside(ip(153, 61, 227, 255)));
+        assert!(!inside(ip(153, 61, 228, 0)));
         assert!(inside(ip(153, 61, 208, 0)));
         assert!(!inside(ip(153, 61, 207, 255)));
         assert!(!inside(ip(1, 1, 1, 1)));
