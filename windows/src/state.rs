@@ -3,8 +3,11 @@
 //! - `on` — защита включена (есть файл — включена). Служба смотрит на него
 //!   каждые несколько секунд, поэтому выключить защиту надёжно можно, только
 //!   удалив его: иначе служба поставит правила снова.
-//! - `allow.txt` — дополнительные программы, которым можно мимо VPN, по одной
-//!   на строку (полный путь к .exe). Строки с `#` — комментарии.
+//! - `mode` — что блокировать без VPN: `claude` (по умолчанию — только Claude и VS Code)
+//!   или `all` (весь интернет, как в Мак-версии).
+//! - `protect.txt` — режим «только Claude»: ещё программы, которым без VPN
+//!   нельзя (полный путь к .exe, по одной на строку, `#` — комментарий).
+//! - `allow.txt` — режим «весь интернет»: программы, которым можно мимо VPN.
 //! - `log.txt` — короткий журнал службы.
 //!
 //! Права на папку ставит установщик: менять может только SYSTEM и
@@ -40,8 +43,54 @@ pub fn set_on(on: bool) -> Result<(), String> {
     }
 }
 
+/// Что блокировать, пока VPN не работает.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// Только Claude и VS Code: их программы и адреса Anthropic. Остальное — как обычно.
+    Claude,
+    /// Весь интернет (как CryGUARD для Мака).
+    All,
+}
+
+impl Mode {
+    pub fn code(self) -> &'static str {
+        match self {
+            Mode::Claude => "claude",
+            Mode::All => "all",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Mode> {
+        match s.trim() {
+            "claude" => Some(Mode::Claude),
+            "all" => Some(Mode::All),
+            _ => None,
+        }
+    }
+}
+
+pub fn mode() -> Mode {
+    std::fs::read_to_string(dir().join("mode")).ok().and_then(|s| Mode::parse(&s)).unwrap_or(Mode::Claude)
+}
+
+pub fn set_mode(m: Mode) -> Result<(), String> {
+    std::fs::create_dir_all(dir()).map_err(|e| format!("папка {}: {e}", dir().display()))?;
+    let f = dir().join("mode");
+    std::fs::write(&f, m.code()).map_err(|e| format!("{}: {e}", f.display()))
+}
+
+/// Режим «весь интернет»: кому можно напрямую.
 pub fn allow_list() -> Vec<PathBuf> {
-    let Ok(text) = std::fs::read_to_string(dir().join("allow.txt")) else { return Vec::new() };
+    list_file("allow.txt")
+}
+
+/// Режим «только Claude»: кого ещё не пускать без VPN.
+pub fn protect_list() -> Vec<PathBuf> {
+    list_file("protect.txt")
+}
+
+fn list_file(name: &str) -> Vec<PathBuf> {
+    let Ok(text) = std::fs::read_to_string(dir().join(name)) else { return Vec::new() };
     text.lines()
         .map(|l| l.trim().trim_matches('"').trim())
         .filter(|l| !l.is_empty() && !l.starts_with('#'))

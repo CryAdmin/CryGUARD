@@ -1,5 +1,9 @@
 //! CryGUARD.exe — окно «Блокировка без VPN» и глаз в трее.
 //!
+//! По умолчанию блокирует без VPN только Claude и VS Code (их программы и
+//! адреса Anthropic), остальной интернет не трогает. Режим «весь интернет» —
+//! `cryguard-ctl mode all`.
+//!
 //! Большая кнопка: зелёная «ВКЛЮЧЕНО» / красная «ВЫКЛЮЧЕНО». Глаз показывает
 //! состояние: зелёный — интернет только через VPN, красный — защита включена,
 //! а VPN нет (интернета нет), серый перечёркнутый — защита выключена.
@@ -28,6 +32,7 @@ mod win {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
+    use cryguard::state::{self, Mode};
     use cryguard::{incy, ipc, net, wide};
     use windows_sys::core::PCWSTR;
     use windows_sys::Win32::Foundation::*;
@@ -78,6 +83,7 @@ mod win {
         /// Включена ли защита. `None` — служба не отвечает.
         on: Option<bool>,
         vpn: bool,
+        mode: Mode,
         error: Option<String>,
         busy: bool,
         hover: bool,
@@ -98,6 +104,7 @@ mod win {
             Ui {
                 on: None,
                 vpn: false,
+                mode: Mode::Claude,
                 error: None,
                 busy: false,
                 hover: false,
@@ -268,10 +275,12 @@ mod win {
             _ => None,
         };
         let vpn = net::vpn_up();
+        let mode = state::mode();
         let changed = with(|u| {
-            let c = u.on != on || u.vpn != vpn;
+            let c = u.on != on || u.vpn != vpn || u.mode != mode;
             u.on = on;
             u.vpn = vpn;
+            u.mode = mode;
             c
         });
         if changed || force {
@@ -300,17 +309,32 @@ mod win {
         h
     }
 
-    fn tooltip(on: Option<bool>, vpn: bool) -> &'static str {
-        match on {
-            Some(true) if vpn => "CryGUARD: защита включена, интернет только через VPN",
-            Some(true) => "CryGUARD: защита включена, VPN нет — интернета нет",
-            Some(false) => "CryGUARD: защита выключена",
-            None => "CryGUARD: служба не отвечает",
+    fn tooltip(on: Option<bool>, vpn: bool, mode: Mode) -> &'static str {
+        match (on, mode) {
+            (Some(true), Mode::Claude) if vpn => "CryGUARD: Claude и VS Code — только через VPN",
+            (Some(true), Mode::Claude) => "CryGUARD: VPN нет — Claude и VS Code отключены",
+            (Some(true), Mode::All) if vpn => "CryGUARD: защита включена, интернет только через VPN",
+            (Some(true), Mode::All) => "CryGUARD: защита включена, VPN нет — интернета нет",
+            (Some(false), _) => "CryGUARD: защита выключена",
+            (None, _) => "CryGUARD: служба не отвечает",
+        }
+    }
+
+    /// Пояснение под заголовком.
+    fn subtitle(on: Option<bool>, vpn: bool, mode: Mode) -> &'static str {
+        match (on, mode) {
+            (Some(true), Mode::Claude) if vpn => "Claude и VS Code — только через VPN",
+            (Some(true), Mode::Claude) => "VPN нет — Claude и VS Code отключены",
+            (Some(false), Mode::Claude) => "Claude и VS Code работают и без VPN",
+            (Some(true), Mode::All) if vpn => "Интернет идёт только через VPN",
+            (Some(true), Mode::All) => "Интернета нет — подключи VPN в incy",
+            (Some(false), Mode::All) => "Интернет работает и без VPN",
+            (None, _) => "Переустановите CryGUARD: install.ps1",
         }
     }
 
     fn tray(hwnd: HWND, action: NOTIFY_ICON_MESSAGE) {
-        let (on, vpn) = with(|u| (u.on, u.vpn));
+        let (on, vpn, mode) = with(|u| (u.on, u.vpn, u.mode));
         let id = eye_id(on, vpn);
         // SAFETY: системная метрика.
         let px = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
@@ -322,7 +346,7 @@ mod win {
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
         nid.hIcon = icon(hwnd, id, px * dpi(hwnd) / 96);
-        let tip: Vec<u16> = tooltip(on, vpn).encode_utf16().take(127).collect();
+        let tip: Vec<u16> = tooltip(on, vpn, mode).encode_utf16().take(127).collect();
         nid.szTip[..tip.len()].copy_from_slice(&tip);
         // SAFETY: описание живо до конца вызова.
         let ok = unsafe { Shell_NotifyIconW(action, &nid) } != 0;
@@ -350,15 +374,16 @@ mod win {
     }
 
     fn toggle(hwnd: HWND) {
-        let (on, vpn, busy) = with(|u| (u.on, u.vpn, u.busy));
+        let (on, vpn, busy, mode) = with(|u| (u.on, u.vpn, u.busy, u.mode));
         if busy {
             return;
         }
         let want_on = on != Some(true);
         if want_on && !vpn {
-            let text = wide(
-                "VPN сейчас не подключён.\n\nПосле включения защиты интернета не будет, пока не подключишь VPN в incy.\n\nВключить защиту?",
-            );
+            let text = wide(match mode {
+                Mode::Claude => "VPN сейчас не подключён.\n\nПосле включения защиты Claude и VS Code не будут работать, пока не подключишь VPN в incy. Остальной интернет продолжит работать.\n\nВключить защиту?",
+                Mode::All => "VPN сейчас не подключён.\n\nПосле включения защиты интернета не будет, пока не подключишь VPN в incy.\n\nВключить защиту?",
+            });
             let cap = wide("CryGUARD");
             // SAFETY: строки с нулём.
             let r = unsafe { MessageBoxW(hwnd, text.as_ptr(), cap.as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) };
@@ -658,8 +683,8 @@ mod win {
             FillRect(dc, &client, bg);
             DeleteObject(bg);
 
-            let (on, vpn, busy, hover, pressed, keyboard, error) =
-                with(|u| (u.on, u.vpn, u.busy, u.hover, u.pressed, u.keyboard, u.error.clone()));
+            let (on, vpn, busy, hover, pressed, keyboard, error, mode) =
+                with(|u| (u.on, u.vpn, u.busy, u.hover, u.pressed, u.keyboard, u.error.clone(), u.mode));
 
             // Глаз.
             let eye = sc(hwnd, 104);
@@ -672,12 +697,7 @@ mod win {
                 Some(false) => "Защита выключена",
                 None => "Служба не отвечает",
             };
-            let subtitle = match on {
-                Some(true) if vpn => "Интернет идёт только через VPN",
-                Some(true) => "Интернета нет — подключи VPN в incy",
-                Some(false) => "Интернет работает и без VPN",
-                None => "Переустановите CryGUARD: install.ps1",
-            };
+            let subtitle = subtitle(on, vpn, mode);
             let f_title = font(hwnd, 26, 700, "Segoe UI");
             let f_sub = font(hwnd, 15, 400, "Segoe UI");
             let mut r = RECT { left: 0, top: sc(hwnd, 136), right: cw, bottom: sc(hwnd, 174) };

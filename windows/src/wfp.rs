@@ -11,7 +11,17 @@
 //! экрана — ещё до входа в систему и до старта нашей службы. Служба только
 //! следит, чтобы они были на месте и пропускали актуальный путь ядра incy.
 //!
-//! Что пропускаем (на выход и на вход, IPv4 и IPv6):
+//! Режимов два (см. state::Mode).
+//!
+//! **Только Claude** (по умолчанию). Остальной интернет не трогаем, а без VPN
+//! закрываем (на выход, IPv4 и IPv6):
+//! - программы Claude (claude.rs) и программы из protect.txt;
+//! - адреса Anthropic — для любой программы, в том числе браузера.
+//!
+//! Через туннель (wintun — тип 53) и внутри машины им можно всё.
+//!
+//! **Весь интернет** — как Мак-версия. Что пропускаем (на выход и на вход,
+//! IPv4 и IPv6):
 //! - саму машину (loopback);
 //! - всё, что идёт через туннельный адаптер — wintun и подобные
 //!   (тип интерфейса 53, IF_TYPE_PROP_VIRTUAL); Wi-Fi (71) и кабель (6) — нет;
@@ -32,6 +42,8 @@ use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 
+use crate::claude::{ANTHROPIC_V4, ANTHROPIC_V6};
+use crate::state::Mode;
 use crate::wide;
 
 /// Поставщик правил CryGUARD — под ним наши объекты видно в `netsh wfp show filters`.
@@ -153,12 +165,17 @@ pub fn present() -> bool {
 ///
 /// Старые фильтры снимаются и новые ставятся в одной сделке: между ними
 /// нет ни мгновения без защиты.
-pub fn apply(apps: &[PathBuf]) -> Result<usize, String> {
+/// В режиме «только Claude» `apps` — программы, которым без VPN нельзя;
+/// в режиме «весь интернет» — которым можно напрямую.
+pub fn apply(mode: Mode, apps: &[PathBuf]) -> Result<usize, String> {
     let e = Engine::open()?;
     e.transaction(|e| {
         ensure_provider_and_sublayer(e)?;
         delete_filters(e)?;
-        add_filters(e, apps)
+        match mode {
+            Mode::Claude => add_claude_filters(e, apps),
+            Mode::All => add_filters(e, apps),
+        }
     })
 }
 
@@ -302,6 +319,32 @@ fn cond_v6(field: GUID, addr: [u8; 16], prefix: u8, keep: &mut Keep) -> FWPM_FIL
     c.conditionValue.r#type = FWP_V6_ADDR_MASK;
     c.conditionValue.Anonymous.v6AddrMask = &mut **keep.v6.last_mut().expect("только что положили");
     c
+}
+
+/// Только Claude: через туннель и внутри машины — можно, программам Claude
+/// и адресам Anthropic мимо туннеля — нельзя, остальным — всё как было.
+fn add_claude_filters(e: &Engine, apps: &[PathBuf]) -> Result<usize, String> {
+    let ids: Vec<AppId> = apps.iter().filter_map(|p| app_id(p)).collect();
+    let mut n: u16 = 0;
+    for (layer, v6) in [(FWPM_LAYER_ALE_AUTH_CONNECT_V4, false), (FWPM_LAYER_ALE_AUTH_CONNECT_V6, true)] {
+        let mut keep = Keep::default();
+        let mut add = |weight: u8, permit: bool, conds: &[FWPM_FILTER_CONDITION0], what: &str| {
+            add_filter(e, &mut n, layer, weight, permit, conds, what)
+        };
+        add(15, true, &[cond_u32(FWPM_CONDITION_FLAGS, FWP_MATCH_FLAGS_ALL_SET, FWP_CONDITION_FLAG_IS_LOOPBACK)], "loopback")?;
+        add(14, true, &[cond_u32(FWPM_CONDITION_INTERFACE_TYPE, FWP_MATCH_EQUAL, IF_TYPE_TUNNEL)], "туннель VPN")?;
+        for id in &ids {
+            add(2, false, &[cond_app(id.0)], "Claude без VPN")?;
+        }
+        let anthropic: Vec<FWPM_FILTER_CONDITION0> = if v6 {
+            ANTHROPIC_V6.iter().map(|&(a, p)| cond_v6(FWPM_CONDITION_IP_REMOTE_ADDRESS, a, p, &mut keep)).collect()
+        } else {
+            ANTHROPIC_V4.iter().map(|&net| cond_v4(FWPM_CONDITION_IP_REMOTE_ADDRESS, net, &mut keep)).collect()
+        };
+        add(2, false, &anthropic, "адреса Anthropic без VPN")?;
+        drop(keep);
+    }
+    Ok(n as usize)
 }
 
 fn add_filters(e: &Engine, apps: &[PathBuf]) -> Result<usize, String> {

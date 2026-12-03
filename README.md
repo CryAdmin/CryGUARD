@@ -82,9 +82,35 @@ sudo ./uninstall.sh
 
 # Windows
 
-То же самое для Windows 10 и 11: окно «CryGUARD — блокировка без VPN» с глазом и одной большой кнопкой —
+Для Windows 10 и 11: окно «CryGUARD — блокировка без VPN» с глазом и одной большой кнопкой —
 **зелёная «ВКЛЮЧЕНО»** / **красная «ВЫКЛЮЧЕНО»**, глаз в трее (зелёный, красный, серый — как на Маке),
 автозапуск при входе. Код — в папке [`windows/`](windows/).
+
+## Что блокируется
+
+Два режима, по умолчанию — **«Claude и VS Code»**:
+
+| режим | без VPN нельзя | остальной интернет |
+|---|---|---|
+| `claude` (по умолчанию) | Claude для Windows, Claude Code, VS Code, любые соединения с адресами Anthropic (claude.ai, claude.com, api.anthropic.com — в том числе из браузера), программы из `protect.txt` | работает как обычно |
+| `all` | всё, кроме ядра VPN, локальной сети, DHCP, DNS и `allow.txt` — как на Маке | закрыт |
+
+Сменить режим: `cryguard-ctl mode all` или `cryguard-ctl mode claude` (из терминала; если защита включена,
+правила переставятся сразу). Что сейчас под защитой: `cryguard-ctl apps`.
+
+Какие программы считаются «Claude и VS Code»:
+
+- Claude для Windows (MSIX) — все .exe в `C:\Program Files\WindowsApps\Claude_*` (папка меняется
+  с каждой версией — служба пересматривает её каждые 5 секунд), старый установщик `%LOCALAPPDATA%\AnthropicClaude`;
+- Claude Code — `%USERPROFILE%\.local\bin\claude.exe`, встроенный в приложение (`%APPDATA%\Claude`,
+  у MSIX — `Packages\Claude_*\LocalCache\Roaming\Claude`), расширение для VS Code
+  (`.vscode\extensions\anthropic.claude-code-*`);
+- VS Code — `Code.exe` и `bin\code-tunnel.exe` (для пользователя, для всех, Insiders);
+- любой запущенный `claude.exe` и `Code.exe`.
+
+Адреса Anthropic — из [официального списка](https://platform.claude.com/docs/en/api/ip-addresses):
+`160.79.104.0/21`, `153.61.208.0/20`, `2607:6bc0::/48`. Claude Code, запущенный через `node`, и claude.ai
+в браузере закрываются по ним.
 
 ## Как это работает
 
@@ -93,7 +119,11 @@ sudo ./uninstall.sh
 многие установщики) перебивает политику «блокировать исходящие», и такая программа ушла бы мимо VPN.
 Запрет в своём подслое WFP разрешениями из других подслоёв, включая сам Брандмауэр, не перебить.
 
-Наружу и внутрь (IPv4 и IPv6) разрешено только:
+Через туннельный адаптер VPN (wintun — тип интерфейса 53) и внутри машины можно всегда.
+В режиме `claude` правила только запрещают: программам Claude и VS Code и адресам Anthropic — всё,
+что идёт не через туннель.
+
+В режиме `all` наружу и внутрь (IPv4 и IPv6) разрешено только:
 
 | что | зачем |
 |---|---|
@@ -118,9 +148,11 @@ incy пишет в `HKLM\SOFTWARE\INCY\InstallDir`. CryGUARD находит яд
 и принимает команды от окна через канал `\\.\pipe\CryGUARD`. Поэтому **кнопка работает без запроса прав**.
 Если служба остановлена или упала, правила остаются.
 
-**Ограничения:** DNS-запросы (порт 53) мимо VPN разрешены — как и на Маке, иначе ядро не найдёт сервер.
-Пока VPN выключен, сам incy (окно) не может обновить подписку — ядро ходит в сеть, окно нет. Если мешает,
-добавь `incy.exe` в `allow.txt`.
+**Ограничения.** Режим `claude`: DNS-запросы Windows делает сама (служба DNS-клиента), их он не трогает;
+после обновления Claude новая папка подхватывается за несколько секунд — адреса Anthropic закрыты и в это
+время. Терминал, открытый внутри VS Code, — отдельные программы (powershell, git), под защиту они не попадают;
+нужные можно добавить в `protect.txt`. Режим `all`: DNS (порт 53) мимо VPN разрешён, как и на Маке; пока VPN
+выключен, окно incy не может обновить подписку — добавь `incy.exe` в `allow.txt`, если мешает.
 
 ## Установка
 
@@ -132,15 +164,15 @@ incy пишет в `HKLM\SOFTWARE\INCY\InstallDir`. CryGUARD находит яд
    powershell -ExecutionPolicy Bypass -File install.ps1
    ```
 
-3. Подключи VPN в incy и нажми кнопку в окне CryGUARD. Если VPN не подключён, CryGUARD предупредит:
-   после включения интернета не будет, пока VPN не подключится.
+3. Подключи VPN в incy и нажми кнопку в окне CryGUARD. Если VPN не подключён, CryGUARD предупредит,
+   что Claude и VS Code (в режиме `all` — весь интернет) не будут работать, пока VPN не подключится.
 
 Установщик сам защиту не включает (`install.ps1 -On` — включить сразу). Что ставится:
 
 - `C:\Program Files\CryGUARD\CryGUARD.exe` — окно и глаз в трее;
-- `C:\Program Files\CryGUARD\cryguard-ctl.exe` — служба и команды `on`, `off`, `status`, `apps`, `vpn`;
+- `C:\Program Files\CryGUARD\cryguard-ctl.exe` — служба и команды `on`, `off`, `status`, `mode`, `apps`, `vpn`;
 - служба **CryGUARD** (LocalSystem, автозапуск, перезапуск при сбое);
-- `C:\ProgramData\CryGUARD\` — отметка «включено», `allow.txt`, журнал `log.txt`
+- `C:\ProgramData\CryGUARD\` — отметка «включено», режим, `protect.txt`, `allow.txt`, журнал `log.txt`
   (менять может только администратор);
 - автозапуск окна в трее при входе (`HKLM\...\Run`) и ярлык в «Пуске».
 
@@ -169,6 +201,7 @@ powershell -ExecutionPolicy Bypass -File "C:\Program Files\CryGUARD\uninstall.ps
 ## Файлы (`windows/`)
 
 - `src/wfp.rs` — правила WFP: что пропускаем, что блокируем;
+- `src/claude.rs` — программы Claude и VS Code, адреса Anthropic;
 - `src/incy.rs` — где искать ядро incy;
 - `src/ipc.rs` — канал между окном и службой, включение и выключение;
 - `src/bin/ctl.rs` — служба и команды терминала (`cryguard-ctl.exe`);

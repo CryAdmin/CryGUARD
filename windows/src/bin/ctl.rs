@@ -3,7 +3,9 @@
 //!   cryguard-ctl on        включить защиту
 //!   cryguard-ctl off       выключить (аварийно — из терминала администратора)
 //!   cryguard-ctl status    on / off
-//!   cryguard-ctl apps      каким программам можно напрямую (ядро incy, allow.txt)
+//!   cryguard-ctl mode [claude|all]  что блокировать без VPN: Claude и VS Code (по умолчанию)
+//!                          или весь интернет
+//!   cryguard-ctl apps      какие программы в правилах (Claude или ядро incy)
 //!   cryguard-ctl vpn       через какой адаптер сейчас идёт интернет
 //!   cryguard-ctl service   (запускает Windows сама) служба от SYSTEM
 
@@ -23,7 +25,8 @@ mod win {
     use std::sync::OnceLock;
     use std::time::Duration;
 
-    use cryguard::{incy, ipc, net, state, wfp, wide};
+    use cryguard::state::Mode;
+    use cryguard::{ipc, net, state, wfp, wide};
     use windows_sys::Win32::System::Services::*;
 
     const SERVICE: &str = "CryGUARD";
@@ -44,11 +47,20 @@ mod win {
                 0
             }
             "apps" => {
-                for p in incy::allowed_apps() {
-                    println!("{}", p.display());
+                let (mode, apps) = ipc::desired();
+                match mode {
+                    Mode::Claude => println!("Режим «Claude и VS Code». Без VPN нельзя адресам Anthropic и программам:"),
+                    Mode::All => println!("Режим «весь интернет». Напрямую можно только:"),
+                }
+                for p in &apps {
+                    println!("  {}", p.display());
+                }
+                if apps.is_empty() {
+                    println!("  (ничего не найдено)");
                 }
                 0
             }
+            "mode" => mode(std::env::args().nth(2)),
             "vpn" => {
                 match net::default_route() {
                     Some((name, true)) => println!("VPN работает: интернет идёт через «{name}»"),
@@ -59,8 +71,34 @@ mod win {
             }
             "service" => run_service(),
             _ => {
-                eprintln!("использование: cryguard-ctl on | off | status | apps | vpn");
+                eprintln!("использование: cryguard-ctl on | off | status | mode [claude|all] | apps | vpn");
                 2
+            }
+        }
+    }
+
+    fn mode(arg: Option<String>) -> i32 {
+        let Some(arg) = arg else {
+            println!("{}", state::mode().code());
+            return 0;
+        };
+        let Some(m) = Mode::parse(&arg) else {
+            eprintln!("режим: claude (только Claude) или all (весь интернет)");
+            return 2;
+        };
+        let r = match ipc::call(&format!("mode {}", m.code()), 20_000) {
+            Some(a) if a.starts_with("mode ") => Ok(()),
+            Some(a) => Err(a.trim_start_matches("err ").to_string()),
+            None => ipc::set_mode(m),
+        };
+        match r {
+            Ok(()) => {
+                println!("{}", m.code());
+                0
+            }
+            Err(e) => {
+                eprintln!("Не получилось сменить режим: {e}");
+                1
             }
         }
     }
@@ -187,16 +225,16 @@ mod win {
     fn tick(last_error: &mut String) {
         let _g = ipc::lock();
         if state::is_on() {
-            let apps = incy::allowed_apps();
+            let plan = ipc::desired();
             let present = wfp::present();
-            if present && ipc::applied().as_ref() == Some(&apps) {
+            if present && ipc::applied().as_ref() == Some(&plan) {
                 return;
             }
-            match wfp::apply(&apps) {
+            match ipc::apply_plan(&plan) {
                 Ok(n) => {
                     let why = if present { "обновлены" } else { "поставлены" };
-                    state::log(&format!("правила {why}: {n}, напрямую: {}", ipc::list(&apps)));
-                    ipc::set_applied(Some(apps));
+                    state::log(&format!("правила {why}: {n}, {}", ipc::describe(&plan)));
+                    ipc::set_applied(Some(plan));
                     last_error.clear();
                 }
                 Err(e) => {

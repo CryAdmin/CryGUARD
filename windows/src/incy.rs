@@ -18,6 +18,7 @@ use windows_sys::Win32::System::Threading::*;
 
 use crate::{from_wide, state, wide};
 
+
 pub const WORKER: &str = "incy-worker.exe";
 
 /// Все пути, которым можно в интернет напрямую: ядро incy (где бы оно ни
@@ -27,19 +28,7 @@ pub fn allowed_apps() -> Vec<PathBuf> {
     let mut all: Vec<PathBuf> = Vec::new();
     all.extend(worker_paths());
     all.extend(state::allow_list());
-    let mut out: Vec<PathBuf> = Vec::new();
-    for p in all {
-        if !p.is_file() {
-            continue;
-        }
-        let p = std::fs::canonicalize(&p).map(strip_verbatim).unwrap_or(p);
-        let key = p.to_string_lossy().to_lowercase();
-        if !out.iter().any(|q| q.to_string_lossy().to_lowercase() == key) {
-            out.push(p);
-        }
-    }
-    out.sort_by_key(|p| p.to_string_lossy().to_lowercase());
-    out
+    crate::normalize(all)
 }
 
 /// Где может быть incy-worker.exe.
@@ -87,14 +76,6 @@ pub fn incy_exe() -> Option<PathBuf> {
     }
     let found = dirs.into_iter().map(|d| d.join("incy.exe")).find(|p| p.is_file());
     found.or_else(|| running("incy.exe").into_iter().next())
-}
-
-fn strip_verbatim(p: PathBuf) -> PathBuf {
-    let s = p.to_string_lossy();
-    match s.strip_prefix(r"\\?\") {
-        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
-        _ => p,
-    }
 }
 
 /// Путь к .exe из командной строки службы: `"C:\...\x.exe" --service`.

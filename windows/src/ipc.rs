@@ -13,7 +13,10 @@ use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Pipes::*;
 
-use crate::{incy, state, wfp, wide};
+use std::path::PathBuf;
+
+use crate::state::Mode;
+use crate::{claude, incy, state, wfp, wide};
 
 pub const PIPE: &str = r"\\.\pipe\CryGUARD";
 
@@ -34,26 +37,59 @@ pub fn lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// С каким набором программ правила поставлены сейчас (для проверок службы).
-pub static APPLIED: std::sync::Mutex<Option<Vec<std::path::PathBuf>>> = std::sync::Mutex::new(None);
+/// Что именно сейчас поставлено: режим и программы (для проверок службы).
+pub type Plan = (Mode, Vec<PathBuf>);
 
-pub fn set_applied(apps: Option<Vec<std::path::PathBuf>>) {
-    *APPLIED.lock().unwrap_or_else(|p| p.into_inner()) = apps;
+pub static APPLIED: std::sync::Mutex<Option<Plan>> = std::sync::Mutex::new(None);
+
+pub fn set_applied(plan: Option<Plan>) {
+    *APPLIED.lock().unwrap_or_else(|p| p.into_inner()) = plan;
 }
 
-pub fn applied() -> Option<Vec<std::path::PathBuf>> {
+pub fn applied() -> Option<Plan> {
     APPLIED.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+/// Что должно стоять сейчас: режим из настроек и найденные программы.
+pub fn desired() -> Plan {
+    let mode = state::mode();
+    let apps = match mode {
+        Mode::Claude => claude::apps(),
+        Mode::All => incy::allowed_apps(),
+    };
+    (mode, apps)
+}
+
+/// Строка для журнала: что поставили.
+pub fn describe(plan: &Plan) -> String {
+    let (mode, apps) = plan;
+    let list = apps.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
+    match mode {
+        Mode::Claude => format!(
+            "Claude и VS Code: адреса Anthropic и {}",
+            if apps.is_empty() { "программы не найдены".to_string() } else { list }
+        ),
+        Mode::All => format!(
+            "весь интернет, напрямую: {}",
+            if apps.is_empty() { "ядро incy не найдено".to_string() } else { list }
+        ),
+    }
+}
+
+/// Поставить правила по плану (под замком). Для службы и команд.
+pub fn apply_plan(plan: &Plan) -> Result<usize, String> {
+    wfp::apply(plan.0, &plan.1)
 }
 
 /// Включить: запоминаем «включено» и ставим правила.
 pub fn turn_on() -> Result<usize, String> {
     let _g = lock();
     state::set_on(true)?;
-    let apps = incy::allowed_apps();
-    match wfp::apply(&apps) {
+    let plan = desired();
+    match apply_plan(&plan) {
         Ok(n) => {
-            state::log(&format!("включено: {n} правил, напрямую: {}", list(&apps)));
-            set_applied(Some(apps));
+            state::log(&format!("включено: {n} правил, {}", describe(&plan)));
+            set_applied(Some(plan));
             Ok(n)
         }
         Err(e) => {
@@ -79,6 +115,20 @@ pub fn turn_off() -> Result<(), String> {
     r
 }
 
+/// Сменить режим; если защита включена — сразу переставить правила.
+pub fn set_mode(mode: Mode) -> Result<(), String> {
+    let _g = lock();
+    state::set_mode(mode)?;
+    state::log(&format!("режим: {}", mode.code()));
+    if state::is_on() {
+        let plan = desired();
+        let n = apply_plan(&plan)?;
+        state::log(&format!("правила переставлены: {n}, {}", describe(&plan)));
+        set_applied(Some(plan));
+    }
+    Ok(())
+}
+
 pub fn status() -> Status {
     if state::is_on() && wfp::present() {
         Status::On
@@ -87,16 +137,19 @@ pub fn status() -> Status {
     }
 }
 
-pub fn list(apps: &[std::path::PathBuf]) -> String {
-    if apps.is_empty() {
-        return "ядро incy не найдено".into();
-    }
-    apps.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
-}
-
-/// Ответ службы на одно слово.
+/// Ответ службы на одну команду.
 pub fn handle(cmd: &str) -> String {
-    match cmd.trim() {
+    let cmd = cmd.trim();
+    if let Some(m) = cmd.strip_prefix("mode ") {
+        return match Mode::parse(m) {
+            Some(mode) => match set_mode(mode) {
+                Ok(()) => format!("mode {}", mode.code()),
+                Err(e) => format!("err {e}"),
+            },
+            None => "err режим: claude или all".into(),
+        };
+    }
+    match cmd {
         "on" => match turn_on() {
             Ok(_) => "on".into(),
             Err(e) => format!("err {e}"),
@@ -109,7 +162,6 @@ pub fn handle(cmd: &str) -> String {
             Status::On => "on".into(),
             Status::Off => "off".into(),
         },
-        "apps" => list(&incy::allowed_apps()),
         other => format!("err неизвестная команда: {other}"),
     }
 }

@@ -9,6 +9,9 @@
 #   C:\ProgramData\CryGUARD\          — состояние, allow.txt, журнал
 #   автозапуск окна в трее при входе любого пользователя, ярлык в «Пуске».
 #
+# Что блокируется: по умолчанию только Claude и VS Code (их программы и адреса Anthropic),
+# остальной интернет работает и без VPN. Весь интернет: cryguard-ctl mode all.
+#
 # Защиту сам НЕ включает: сначала подключи VPN в incy, потом нажми кнопку.
 # С ключом -On включает сразу.
 param([switch]$On)
@@ -67,6 +70,18 @@ if (-not (Test-Path $allow)) {
 '@ | Set-Content -Encoding UTF8 $allow
 }
 
+$protect = Join-Path $data 'protect.txt'
+if (-not (Test-Path $protect)) {
+    @'
+# Режим «Claude и VS Code» (по умолчанию): ещё программы, которым нельзя в интернет без VPN.
+# Claude для Windows, Claude Code, VS Code и адреса Anthropic закрыты и так.
+# Полный путь к .exe, по одной на строку. Служба подхватит список в течение 5 секунд.
+#
+# Например:
+# C:\Program Files\Google\Chrome\Application\chrome.exe
+'@ | Set-Content -Encoding UTF8 $protect
+}
+
 $bin = "`"$dest\cryguard-ctl.exe`" service"
 if (Get-Service CryGUARD -ErrorAction SilentlyContinue) {
     sc.exe config CryGUARD binPath= $bin start= auto obj= LocalSystem | Out-Null
@@ -94,7 +109,7 @@ Start-Process explorer.exe "`"$dest\CryGUARD.exe`""
 Write-Host ''
 Write-Host 'Готово. CryGUARD установлен — глаз в трее и в «Пуске».'
 if ($On) {
-    Write-Host 'Защита ВКЛЮЧЕНА: интернет идёт только через VPN, в том числе после перезагрузки.'
+    Write-Host 'Защита ВКЛЮЧЕНА: Claude и VS Code работают только через VPN, в том числе после перезагрузки.'
 } else {
     Write-Host 'Защита пока выключена: подключи VPN в incy и нажми кнопку в окне CryGUARD.'
 }
