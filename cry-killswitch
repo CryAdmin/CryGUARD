@@ -1,0 +1,79 @@
+#!/bin/bash
+# cry-killswitch — блокирует интернет мимо VPN (фаервол pf).
+# Пропускает: локальную сеть, DNS, туннели VPN (utun*) и соединения
+# процессов root (incy-worker, который сам ходит к серверам VPN).
+# Всё остальное, что пытается уйти напрямую через Wi-Fi/кабель (en*), режется.
+#
+#   cry-killswitch on       включить
+#   cry-killswitch off      выключить
+#   cry-killswitch status   on / off
+#   cry-killswitch reapply  (для службы) обновить правила, если включено
+
+set -u
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+ANCHOR="com.apple/300.CryKillSwitch"
+STATE=/var/db/cry-killswitch.on
+TOKEN=/var/run/cry-killswitch.token   # /var/run чистится при перезагрузке
+
+[ "$(id -u)" = 0 ] || { echo "нужен root" >&2; exit 1; }
+
+phys_ifaces() {
+  local l
+  l=$(ifconfig -l | tr ' ' '\n' | grep -E '^en[0-9]+$' | tr '\n' ' ')
+  [ -n "$l" ] && echo "$l" || echo "en0"
+}
+
+rules() {
+  cat <<EOF
+phys = "{ $(phys_ifaces) }"
+lan4 = "{ 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255/32 }"
+lan6 = "{ fe80::/10, ff00::/8, fc00::/7 }"
+pass out quick on \$phys inet proto udp from any port 68 to any port 67 keep state
+pass out quick on \$phys inet to \$lan4 keep state
+pass out quick on \$phys inet6 to \$lan6 keep state
+pass out quick on \$phys inet6 proto icmp6 all keep state
+pass out quick on \$phys proto { tcp, udp } to any port 53 keep state
+pass out quick on \$phys proto { tcp, udp } user root keep state
+block return out quick on \$phys all
+EOF
+}
+
+load_rules() {
+  rules | pfctl -q -a "$ANCHOR" -f - || return 1
+  if [ ! -s "$TOKEN" ] || ! pfctl -s info 2>/dev/null | grep -q 'Status: Enabled'; then
+    pfctl -E 2>&1 | sed -n 's/.*Token : \([0-9]*\).*/\1/p' > "$TOKEN"
+  fi
+  phys_ifaces > /var/run/cry-killswitch.ifs
+}
+
+case "${1:-}" in
+  on)
+    touch "$STATE"; chmod 644 "$STATE"
+    load_rules && echo on
+    ;;
+  off)
+    rm -f "$STATE"
+    pfctl -q -a "$ANCHOR" -F all >/dev/null 2>&1
+    if [ -s "$TOKEN" ]; then pfctl -q -X "$(cat "$TOKEN")" >/dev/null 2>&1; fi
+    rm -f "$TOKEN"
+    echo off
+    ;;
+  reapply)
+    if [ -f "$STATE" ]; then
+      cur=$(pfctl -a "$ANCHOR" -s rules 2>/dev/null | wc -l | tr -d ' ')
+      if [ "$cur" = 0 ] || [ ! -s "$TOKEN" ] || ! pfctl -s info 2>/dev/null | grep -q 'Status: Enabled' \
+         || [ "$(cat /var/run/cry-killswitch.ifs 2>/dev/null)" != "$(phys_ifaces)" ]; then
+        load_rules
+      fi
+    fi
+    ;;
+  status)
+    if [ -f "$STATE" ] && [ "$(pfctl -a "$ANCHOR" -s rules 2>/dev/null | wc -l | tr -d ' ')" != 0 ]; then
+      echo on
+    else
+      echo off
+    fi
+    ;;
+  *)
+    echo "использование: $0 on|off|status|reapply" >&2; exit 2 ;;
+esac
