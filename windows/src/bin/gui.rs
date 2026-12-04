@@ -63,7 +63,10 @@ mod win {
     const WM_MOUSELEAVE: u32 = 0x02A3;
 
     const NAME: &str = "CryVPN Guard AI";
-    const BOT_URL: &str = "https://t.me/CryingVPN_bot";
+    /// Бот VPN — через наш сервер: он считает нажатия и сразу отправляет
+    /// в https://t.me/CryingVPN_bot (сам бот не наш, и кто пришёл из окна,
+    /// иначе не узнать).
+    const BOT_URL: &str = "https://kassa.cryvpn.top/go/cryguard";
 
     // Размеры в точках при 100% масштабе.
     const W: i32 = 380;
