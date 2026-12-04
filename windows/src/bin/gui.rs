@@ -837,6 +837,11 @@ mod win {
 
     /// Текст в прямоугольнике.
     unsafe fn text(dc: HDC, f: &Font, color: COLORREF, s: &str, r: &mut RECT, flags: DRAW_TEXT_FORMAT) {
+        // Пустую строку не рисуем: у пустого Vec указатель «висячий», и
+        // DrawTextW падал на нём (1.2.2: окно закрывалось на «Скачиваю…»).
+        if s.is_empty() {
+            return;
+        }
         let w: Vec<u16> = s.encode_utf16().collect();
         let old = SelectObject(dc, f.0);
         SetTextColor(dc, color);
@@ -845,6 +850,9 @@ mod win {
     }
 
     unsafe fn text_width(dc: HDC, f: &Font, s: &str) -> i32 {
+        if s.is_empty() {
+            return 0;
+        }
         let w: Vec<u16> = s.encode_utf16().collect();
         let old = SelectObject(dc, f.0);
         let mut sz = SIZE { cx: 0, cy: 0 };
@@ -1058,7 +1066,7 @@ mod win {
     /// `--snapshot <папка>`: нарисовать окно в нескольких состояниях в .bmp,
     /// не показывая его на экране (для проверки вёрстки).
     fn snapshot(hwnd: HWND, dir: &str) {
-        let states: [(&str, Option<bool>, bool, bool, Option<&str>); 7] = [
+        let states: [(&str, Option<bool>, bool, bool, Option<&str>); 9] = [
             ("on-vpn", Some(true), true, false, None),
             ("on-novpn", Some(true), false, false, Some("CryVPN")),
             ("off", Some(false), false, false, Some("CryVPN")),
@@ -1066,6 +1074,8 @@ mod win {
             ("noservice", None, false, false, None),
             ("update", Some(true), true, false, None),
             ("noaddr", Some(true), false, false, Some("CryVPN")),
+            ("update-failed", Some(true), true, false, None),
+            ("updating", Some(true), true, false, None),
         ];
         let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         // SAFETY: окно наше (скрытое).
@@ -1079,7 +1089,12 @@ mod win {
                 u.mode = Mode::Claude;
                 u.client = cl.map(|n| Client { name: if n == "CryVPN" { "CryVPN" } else { "VPN" }, target: Default::default() });
                 u.error = (name == "noservice").then(|| "Служба защиты не отвечает — переустанови программу".to_string());
-                u.update = (name == "update").then(|| "1.2.2".to_string());
+                u.update = name.starts_with("updat").then(|| "1.2.2".to_string());
+                u.update_step = match name {
+                    "updating" => Step::Downloading,
+                    "update-failed" => Step::Failed,
+                    _ => Step::Ready,
+                };
                 u.ai_ready = name != "noaddr";
             });
             // SAFETY: контексты и картинку создаём и освобождаем здесь же.
