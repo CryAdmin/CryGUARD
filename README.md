@@ -16,6 +16,20 @@
 VPN для этого — наш бот в Telegram: [@CryingVPN_bot](https://t.me/CryingVPN_bot).
 
 Код — в папке [`windows/`](windows/), описание — [ниже](#windows).
+Лицензия — [MIT](LICENSE). [Code signing policy](CODE_SIGNING_POLICY.md).
+
+## English
+
+**CryVPN Guard AI** is a small open-source Windows tool that keeps AI services — Claude, ChatGPT / Codex
+and GitHub Copilot — from being reached outside a VPN. While protection is on and the VPN tunnel is down,
+their addresses (and the Claude apps) are blocked by Windows Filtering Platform filters; the rest of the
+internet keeps working. It works with any VPN client that uses a TUN adapter (CryVPN, incy, Happ,
+Hiddify, v2rayN) and with clients in system-proxy mode.
+
+- Download: [CryVpn_Guard_AI.exe](https://github.com/CryAdmin/CryGUARD/releases/latest/download/CryVpn_Guard_AI.exe) (Windows 10 / 11, x64)
+- Source: [`windows/`](windows/) (Rust), installer: Inno Setup, builds: GitHub Actions
+- License: [MIT](LICENSE) · [Code signing policy](CODE_SIGNING_POLICY.md) (including privacy policy)
+- Uninstall: *Settings → Apps → CryVPN Guard AI* — removes all filters, the service and the files
 
 # Windows
 
@@ -82,7 +96,7 @@ Claude Code (`%USERPROFILE%\.local\bin\claude.exe`, встроенный в пр
 
 **Обычный способ:** скачай [CryVpn_Guard_AI.exe](https://github.com/CryAdmin/CryGUARD/releases/latest/download/CryVpn_Guard_AI.exe),
 запусти (один раз спросит права администратора), нажми «Установить». Откроется окно — нажми большую красную кнопку.
-Программа не подписана сертификатом, поэтому Windows может показать «Система Windows защитила ваш компьютер» —
+Программа пока не подписана сертификатом ([правила подписи](CODE_SIGNING_POLICY.md)), поэтому Windows может показать «Система Windows защитила ваш компьютер» —
 «Подробнее» → «Выполнить в любом случае».
 
 Обновление — так же, поверх: настройки и состояние (включено/выключено) сохраняются, защита на время обновления

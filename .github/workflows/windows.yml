@@ -49,7 +49,7 @@ jobs:
           $sum = (Get-FileHash dist/CryVpn_Guard_AI.exe -Algorithm SHA256).Hash.ToLower()
           $tag = "${{ github.ref_name }}"
           # Выпуск уже есть (перезапуск сборки) — тогда просто заменяем файл.
-          gh release create $tag --title "CryVPN Guard AI $tag" --notes "Windows: CryVpn_Guard_AI.exe — SHA-256 $sum" 2>$null
+          gh release create $tag --title "CryVPN Guard AI $tag" --notes "Windows: CryVpn_Guard_AI.exe — SHA-256 $sum`n`nCode signing policy: https://github.com/CryAdmin/CryGUARD/blob/main/CODE_SIGNING_POLICY.md" 2>$null
           $global:LASTEXITCODE = 0
           # version.json — по нему окно узнаёт о новой версии (плашка «Обновить»)
           # и сверяет скачанный установщик.
