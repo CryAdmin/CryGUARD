@@ -4,6 +4,9 @@
 ; Ставит в C:\Program Files\CryGUARD окно и службу, автозапуск окна в трее,
 ; ярлык в «Пуске» и открывает окно — остаётся нажать большую красную кнопку, и защита включится.
 ; Обновление поверх — настройки и состояние (вкл/выкл) сохраняются.
+; Обновление из окна (плашка «Обновить») запускает установщик так:
+;   CryVpn_Guard_AI.exe /SILENT /SUPPRESSMSGBOXES /NORESTART /UPDATE=1
+; — без вопросов, а в конце окно открывается снова.
 ; Удаление — через «Приложения» Windows: защита выключается, служба удаляется.
 
 #ifndef AppVersion
@@ -63,13 +66,15 @@ Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
   ValueData: """{app}\CryVpn_Guard_AI.exe"" --tray"; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\cryguard-ctl.exe"; Parameters: "install"; StatusMsg: "Запускаю службу..."; \
-  Flags: runhidden waituntilterminated
+; Служба заводится в [Code] (CurStepChanged): там видно, удалось ли.
 ; Окно — через Проводник: он работает от обычного пользователя, и программа откроется
 ; без прав администратора. Не runasoriginaluser: тот идёт через второй процесс
 ; установщика, и его ломают антивирусы («CallSpawnServer: Unexpected response: $0»).
 Filename: "{win}\explorer.exe"; Parameters: """{app}\CryVpn_Guard_AI.exe"""; Description: "Открыть CryVPN Guard AI"; \
   Flags: postinstall nowait skipifsilent runascurrentuser
+; Обновление из окна: окно было открыто — открываем его снова.
+Filename: "{win}\explorer.exe"; Parameters: """{app}\CryVpn_Guard_AI.exe"""; \
+  Flags: postinstall nowait runascurrentuser; Check: IsUpdate
 
 [UninstallDelete]
 ; Папка программы — даже если в ней что-то осталось после удаления файлов.
@@ -79,6 +84,27 @@ Type: dirifempty; Name: "{app}"
 Filename: "{app}\cryguard-ctl.exe"; Parameters: "uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "CryGuardUninstall"
 
 [Code]
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
+// Завести и запустить службу. Не вышло — говорим прямо: иначе человек
+// увидел бы «установка завершена» и думал, что защищён.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  rc: Integer;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    WizardForm.StatusLabel.Caption := 'Запускаю службу...';
+    if not Exec(ExpandConstant('{app}\cryguard-ctl.exe'), 'install', '', SW_HIDE, ewWaitUntilTerminated, rc) or (rc <> 0) then
+      SuppressibleMsgBox('Служба защиты не запустилась, поэтому защита пока не работает.' + #13#10#13#10 +
+        'Перезагрузите компьютер и запустите установку ещё раз. Если не поможет — напишите нам: @CryingVPN_bot',
+        mbError, MB_OK, IDOK);
+  end;
+end;
+
 // Перед заменой файлов: закрыть окно и остановить службу.
 // Правила сетевого экрана при этом остаются — защита не прерывается.
 function PrepareToInstall(var NeedsRestart: Boolean): String;

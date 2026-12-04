@@ -1,6 +1,6 @@
 # Сборка CryVPN Guard AI для Windows.
 # На каждый пуш в windows/ — проверочная сборка (установщик в Artifacts).
-# На тег v* (например v1.1.0) — ещё и выпуск: CryVpn_Guard_AI.exe в Releases.
+# На тег v* (например v1.1.0) — ещё и выпуск: CryVpn_Guard_AI.exe и version.json в Releases.
 name: windows
 
 on:
@@ -51,4 +51,8 @@ jobs:
           # Выпуск уже есть (перезапуск сборки) — тогда просто заменяем файл.
           gh release create $tag --title "CryVPN Guard AI $tag" --notes "Windows: CryVpn_Guard_AI.exe — SHA-256 $sum" 2>$null
           $global:LASTEXITCODE = 0
-          gh release upload $tag dist/CryVpn_Guard_AI.exe --clobber
+          # version.json — по нему окно узнаёт о новой версии (плашка «Обновить»)
+          # и сверяет скачанный установщик.
+          $ver = $tag.TrimStart('v')
+          [IO.File]::WriteAllText("$PWD/dist/version.json", "{`n  `"version`": `"$ver`",`n  `"sha256`": `"$sum`"`n}`n")
+          gh release upload $tag dist/CryVpn_Guard_AI.exe dist/version.json --clobber

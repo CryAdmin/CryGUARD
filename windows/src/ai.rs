@@ -88,7 +88,13 @@ pub fn resolved() -> Vec<IpAddr> {
 /// Узнать адреса заново и добавить к накопленным. `None` — ни один сервер
 /// не ответил (нет сети), список не трогаем.
 pub fn refresh() -> Option<usize> {
-    let fresh = dns::resolve(&DOMAINS, Duration::from_secs(3));
+    let mut fresh = dns::resolve(&DOMAINS, Duration::from_secs(3));
+    // И у системного DNS: если 1.1.1.1 и 8.8.8.8 недоступны (их режут
+    // провайдер или сеть), браузер всё равно найдёт ChatGPT через него.
+    // Подставные адреса VPN-клиентов (198.18.x) отсеет `usable`.
+    fresh.extend(dns::resolve_system(&DOMAINS, Duration::from_secs(3)));
+    fresh.sort();
+    fresh.dedup();
     if fresh.is_empty() {
         return None;
     }

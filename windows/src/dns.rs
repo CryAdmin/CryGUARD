@@ -58,6 +58,33 @@ pub fn resolve(names: &[&str], timeout: Duration) -> Vec<IpAddr> {
     out
 }
 
+/// Адреса имён у системного DNS — все имена сразу, каждое в своём потоке,
+/// ждём не дольше `timeout` (зависший запрос просто не попадёт в ответ).
+pub fn resolve_system(names: &[&str], timeout: Duration) -> Vec<IpAddr> {
+    use std::net::ToSocketAddrs;
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<IpAddr>>();
+    for name in names {
+        let (tx, name) = (tx.clone(), name.to_string());
+        std::thread::spawn(move || {
+            let ips = (name.as_str(), 443).to_socket_addrs().map(|a| a.map(|s| s.ip()).collect()).unwrap_or_default();
+            let _ = tx.send(ips);
+        });
+    }
+    drop(tx);
+    let deadline = Instant::now() + timeout;
+    let mut out = Vec::new();
+    for _ in names {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(ips) => out.extend(ips.into_iter().filter(usable)),
+            Err(_) => break,
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// DNS-запрос: заголовок, одно имя, тип, класс IN.
 fn query(id: u16, name: &str, qtype: u16) -> Option<Vec<u8>> {
     let mut q = Vec::with_capacity(32 + name.len());

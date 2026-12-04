@@ -7,6 +7,8 @@
 //!                          или весь интернет
 //!   cryguard-ctl apps      что сейчас в правилах: программы и адреса
 //!   cryguard-ctl resolve   какие адреса у ChatGPT, Copilot и Claude сейчас (ничего не меняет)
+//!   cryguard-ctl resolve-system  то же у системного DNS
+//!   cryguard-ctl update [--download]  есть ли новая версия; скачать и сверить установщик
 //!   cryguard-ctl vpn       через какой адаптер сейчас идёт интернет
 //!   cryguard-ctl install [--on]  (установщик) завести службу; --on — включить
 //!                          защиту, если это первая установка
@@ -31,7 +33,7 @@ mod win {
     use std::time::{Duration, Instant};
 
     use cryguard::state::Mode;
-    use cryguard::{ai, clients, dns, ipc, net, state, wfp, wide};
+    use cryguard::{ai, clients, dns, ipc, net, state, update, wfp, wide};
     use windows_sys::Win32::System::Services::*;
 
     const SERVICE: &str = "CryGUARD";
@@ -79,6 +81,34 @@ mod win {
                 }
                 if ips.is_empty() { 1 } else { 0 }
             }
+            "resolve-system" => {
+                let ips = dns::resolve_system(&ai::DOMAINS, Duration::from_secs(3));
+                println!("Адреса ИИ-сервисов у системного DNS сейчас ({}):", ips.len());
+                for ip in &ips {
+                    println!("  {ip}");
+                }
+                if ips.is_empty() { 1 } else { 0 }
+            }
+            // Проверка обновления: что на GitHub; с --download — скачать и
+            // сверить установщик (не запуская его).
+            "update" => {
+                println!("эта версия: {}", update::CURRENT);
+                let Some(r) = update::latest() else {
+                    println!("на GitHub: не узнать (нет сети или version.json)");
+                    return 1;
+                };
+                println!("на GitHub: {} (sha256 {}), новее: {}", r.version, r.sha256, if update::newer(&r.version, update::CURRENT) { "да" } else { "нет" });
+                if std::env::args().any(|a| a == "--download") {
+                    match update::download(&r) {
+                        Ok(p) => println!("скачан и сверен: {}", p.display()),
+                        Err(e) => {
+                            println!("не вышло: {e}");
+                            return 1;
+                        }
+                    }
+                }
+                0
+            }
             "clients" => {
                 match clients::find() {
                     Some(c) => println!("{}: {}", c.name, c.target.display()),
@@ -100,7 +130,7 @@ mod win {
             }
             "service" => run_service(),
             _ => {
-                eprintln!("использование: cryguard-ctl on | off | status | mode [claude|all] | apps | resolve | vpn");
+                eprintln!("использование: cryguard-ctl on | off | status | mode [claude|all] | apps | resolve | resolve-system | update | vpn");
                 2
             }
         }
@@ -199,10 +229,16 @@ mod win {
             return 1;
         }
         // Менять настройки — только SYSTEM и администраторы, остальным — читать.
-        let _ = Command::new("icacls.exe")
+        let acl = Command::new("icacls.exe")
             .arg(&data)
             .args(["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX"])
-            .output();
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !acl {
+            // Без этих прав любая программа могла бы поменять настройки защиты.
+            eprintln!("не удалось закрыть папку настроек {} от изменений (icacls)", data.display());
+            return 1;
+        }
         template("allow.txt", ALLOW_TXT);
         template("protect.txt", PROTECT_TXT);
 
@@ -219,6 +255,21 @@ mod win {
         sc(&format!(r#"description {SERVICE} "Claude, ChatGPT и Copilot только через VPN: держит правила сетевого экрана""#));
         sc(&format!("failure {SERVICE} reset= 86400 actions= restart/5000/restart/5000/restart/30000"));
         sc(&format!("start {SERVICE}"));
+        // Служба должна ответить: иначе установщик сказал бы «готово», а
+        // защиты бы не было.
+        let mut alive = false;
+        for _ in 0..30 {
+            if ipc::call("status", 1000).is_some() {
+                alive = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        if !alive {
+            state::log("установка: служба не ответила");
+            eprintln!("служба {SERVICE} не запустилась");
+            return 1;
+        }
         state::log(if fresh { "установлено" } else { "обновлено" });
 
         if on && fresh {
@@ -382,7 +433,10 @@ mod win {
             if !state::is_on() || state::mode() != Mode::Claude {
                 return;
             }
-            let every = Duration::from_secs(if self.ok { 300 } else { 30 });
+            // Адресов ещё нет вовсе — ChatGPT и Copilot пока не закрыты:
+            // ищем часто, чтобы это окно было как можно короче.
+            let secs = if self.ok { 300 } else if ai::resolved().is_empty() { 10 } else { 30 };
+            let every = Duration::from_secs(secs);
             if self.last.is_some_and(|t| t.elapsed() < every) {
                 return;
             }
@@ -398,7 +452,7 @@ mod win {
                 }
                 None => {
                     if self.ok || first {
-                        state::log("адреса ИИ-сервисов не узнать: DNS 1.1.1.1 и 8.8.8.8 не отвечают");
+                        state::log("адреса ИИ-сервисов не узнать: DNS не отвечает");
                     }
                     self.ok = false;
                 }

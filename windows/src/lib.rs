@@ -12,6 +12,7 @@ pub mod incy;
 pub mod ipc;
 pub mod net;
 pub mod state;
+pub mod update;
 pub mod wfp;
 
 /// Строка для Windows: UTF-16 с нулём в конце.

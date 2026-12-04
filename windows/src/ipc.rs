@@ -131,13 +131,26 @@ pub fn turn_off() -> Result<(), String> {
 /// Сменить режим; если защита включена — сразу переставить правила.
 pub fn set_mode(mode: Mode) -> Result<(), String> {
     let _g = lock();
+    let old = state::mode();
     state::set_mode(mode)?;
-    state::log(&format!("режим: {}", mode.code()));
     if state::is_on() {
         let plan = desired();
-        let n = apply_plan(&plan)?;
-        state::log(&format!("правила переставлены: {n}, {}", describe(&plan)));
-        set_applied(Some(plan));
+        match apply_plan(&plan) {
+            Ok(n) => {
+                state::log(&format!("режим: {}, правила переставлены: {n}, {}", mode.code(), describe(&plan)));
+                set_applied(Some(plan));
+            }
+            Err(e) => {
+                // Правила не встали — действуют прежние. Возвращаем прежний
+                // режим и в настройки, иначе окно показывало бы не то, что
+                // на самом деле работает.
+                let _ = state::set_mode(old);
+                state::log(&format!("режим {} не включился: {e}", mode.code()));
+                return Err(e);
+            }
+        }
+    } else {
+        state::log(&format!("режим: {}", mode.code()));
     }
     Ok(())
 }

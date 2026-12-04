@@ -7,7 +7,8 @@
 //! Большая кнопка: зелёная «ВКЛЮЧЕНО» / красная «ВЫКЛЮЧЕНО». Глаз показывает
 //! состояние: зелёный — ИИ идёт через VPN, красный — защита включена, а VPN
 //! нет (ИИ закрыт), серый перечёркнутый — защита выключена. Сверху —
-//! плашка нашего VPN-бота в Telegram.
+//! плашка нашего VPN-бота в Telegram; вышла новая версия — на её месте
+//! зелёная плашка «Обновить» (см. update.rs).
 //!
 //! Права администратора окну не нужны: включает и выключает служба CryGUARD
 //! (см. ipc.rs). Закрыл окно — глаз остаётся в трее; «Закрыть» в меню трея
@@ -35,7 +36,8 @@ mod win {
 
     use cryguard::state::{self, Mode};
     use cryguard::clients::{self, Client};
-    use cryguard::{ipc, net, wide};
+    use cryguard::update::{self, Release};
+    use cryguard::{ai, ipc, net, wide};
     use windows_sys::core::PCWSTR;
     use windows_sys::Win32::Foundation::*;
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -50,7 +52,13 @@ mod win {
     const CLASS: &str = "CryGUARDWindow";
     const WM_TRAY: u32 = WM_APP + 1;
     const WM_SHOW: u32 = WM_APP + 2;
+    /// Из фоновых потоков обновления: 0 — узнали о новой версии,
+    /// 1 — установщик скачан (или не вышло).
+    const WM_UPDATE: u32 = WM_APP + 3;
     const TIMER: usize = 1;
+    const TIMER_UPDATE: usize = 2;
+    /// Как часто спрашивать о новой версии.
+    const UPDATE_EVERY_MS: u32 = 6 * 60 * 60 * 1000;
     /// Мышь ушла из окна (в windows-sys эта константа — в модуле Controls).
     const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -99,12 +107,18 @@ mod win {
         /// VPN-клиент работает системным прокси, без туннеля.
         proxy: bool,
         mode: Mode,
+        /// Адреса ChatGPT и Copilot уже найдены (только для «только ИИ»).
+        /// Пока нет — закрыт только Claude, и окно говорит об этом прямо.
+        ai_ready: bool,
         /// Какой VPN-клиент открывать кнопкой.
         client: Option<Client>,
         error: Option<String>,
         busy: bool,
         hover: bool,
         hover_banner: bool,
+        /// Вышла новая версия — её номер; плашка становится зелёной.
+        update: Option<String>,
+        update_step: Step,
         pressed: bool,
         tracking: bool,
         keyboard: bool,
@@ -124,11 +138,14 @@ mod win {
                 vpn: false,
                 proxy: false,
                 mode: Mode::Claude,
+                ai_ready: true,
                 client: None,
                 error: None,
                 busy: false,
                 hover: false,
                 hover_banner: false,
+                update: None,
+                update_step: Step::Ready,
                 pressed: false,
                 tracking: false,
                 keyboard: false,
@@ -139,6 +156,17 @@ mod win {
             }
         }
     }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Step {
+        Ready,
+        Downloading,
+        Failed,
+    }
+
+    /// Что принесли фоновые потоки (окно забирает по WM_UPDATE).
+    static FOUND: std::sync::Mutex<Option<Release>> = std::sync::Mutex::new(None);
+    static FETCHED: std::sync::Mutex<Option<Result<std::path::PathBuf, String>>> = std::sync::Mutex::new(None);
 
     thread_local! {
         static UI: RefCell<Ui> = RefCell::new(Ui::default());
@@ -237,7 +265,11 @@ mod win {
         refresh(hwnd, true);
         tray(hwnd, NIM_ADD);
         // SAFETY: окно наше.
-        unsafe { SetTimer(hwnd, TIMER, 2000, None) };
+        unsafe {
+            SetTimer(hwnd, TIMER, 2000, None);
+            SetTimer(hwnd, TIMER_UPDATE, UPDATE_EVERY_MS, None);
+        }
+        check_update(hwnd);
         if !tray_only {
             show(hwnd);
         }
@@ -336,8 +368,10 @@ mod win {
         let proxy = !tunnel && net::local_proxy();
         let vpn = tunnel || proxy;
         let mode = state::mode();
+        let ai_ready = mode != Mode::Claude || !ai::resolved().is_empty();
         let changed = with(|u| {
-            let c = u.on != on || u.vpn != vpn || u.proxy != proxy || u.mode != mode;
+            let c = u.on != on || u.vpn != vpn || u.proxy != proxy || u.mode != mode || u.ai_ready != ai_ready;
+            u.ai_ready = ai_ready;
             u.on = on;
             u.vpn = vpn;
             u.proxy = proxy;
@@ -382,8 +416,9 @@ mod win {
     }
 
     /// Пояснение под заголовком (переносится на вторую строку).
-    fn subtitle(on: Option<bool>, vpn: bool, proxy: bool, mode: Mode) -> &'static str {
+    fn subtitle(on: Option<bool>, vpn: bool, proxy: bool, mode: Mode, ai_ready: bool) -> &'static str {
         match (on, mode) {
+            (Some(true), Mode::Claude) if !vpn && !ai_ready => "VPN нет — Claude закрыт.\nChatGPT и Copilot закрою, как найду их адреса",
             (Some(true), Mode::Claude) if proxy => "ИИ идёт через прокси VPN.\nДля терминала включи в клиенте TUN",
             (Some(true), Mode::Claude) if vpn => "ИИ работает только через VPN",
             (Some(true), Mode::Claude) => "VPN нет — ИИ закрыт.\nОстальной интернет работает",
@@ -503,9 +538,68 @@ mod win {
         }
     }
 
+    /// Спросить о новой версии в фоне; ответ придёт через WM_UPDATE.
+    fn check_update(hwnd: HWND) {
+        let h = hwnd as isize;
+        std::thread::spawn(move || {
+            if let Some(r) = update::check() {
+                *FOUND.lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
+                // SAFETY: окно живёт, пока жив процесс; иначе вызов просто не дойдёт.
+                unsafe { PostMessageW(h as HWND, WM_UPDATE, 0, 0) };
+            }
+        });
+    }
+
+    /// Нажали «Обновить»: качаем установщик в фоне.
+    fn start_update(hwnd: HWND) {
+        if with(|u| u.update_step == Step::Downloading) {
+            return;
+        }
+        let Some(r) = FOUND.lock().unwrap_or_else(|p| p.into_inner()).clone() else { return };
+        with(|u| {
+            u.update_step = Step::Downloading;
+            u.error = None;
+        });
+        // SAFETY: окно наше.
+        unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+        let h = hwnd as isize;
+        std::thread::spawn(move || {
+            let got = update::download(&r);
+            *FETCHED.lock().unwrap_or_else(|p| p.into_inner()) = Some(got);
+            // SAFETY: см. check_update.
+            unsafe { PostMessageW(h as HWND, WM_UPDATE, 1, 0) };
+        });
+    }
+
+    /// Установщик скачан и сверен: запускаем. Windows спросит разрешения;
+    /// установщик закроет это окно, поставит новую версию и откроет её.
+    fn run_update(hwnd: HWND) {
+        let got = FETCHED.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let error = match got {
+            Some(Ok(file)) => {
+                let verb = wide("open");
+                let f = wide(&file.to_string_lossy());
+                let args = wide("/SILENT /SUPPRESSMSGBOXES /NORESTART /UPDATE=1");
+                // SAFETY: строки с нулём.
+                let r = unsafe { ShellExecuteW(hwnd, verb.as_ptr(), f.as_ptr(), args.as_ptr(), std::ptr::null(), SW_SHOWNORMAL) } as isize;
+                (r <= 32).then(|| "Обновление не запустилось — нажми ещё раз".to_string())
+            }
+            Some(Err(e)) => Some(format!("Не получилось: {e}")),
+            None => return,
+        };
+        with(|u| {
+            u.update_step = if error.is_some() { Step::Failed } else { Step::Downloading };
+            if error.is_some() {
+                u.error = error;
+            }
+        });
+        // SAFETY: окно наше.
+        unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+    }
+
     fn menu(hwnd: HWND) {
         with(|u| u.client = clients::find());
-        let (on, client) = with(|u| (u.on, u.client.as_ref().map(|c| c.name)));
+        let (on, client, upd) = with(|u| (u.on, u.client.as_ref().map(|c| c.name), u.update.clone()));
         // SAFETY: меню создаём и уничтожаем здесь же.
         unsafe {
             let m = CreatePopupMenu();
@@ -514,6 +608,10 @@ mod win {
             let cl = wide(&format!("Открыть {}", client.unwrap_or("VPN")));
             let bot = wide("Наш VPN-бот в Telegram");
             let quit = wide("Закрыть окно и значок (защита останется)");
+            let up = wide(&format!("Обновить до версии {}", upd.as_deref().unwrap_or("")));
+            if upd.is_some() {
+                AppendMenuW(m, MF_STRING, 6, up.as_ptr());
+            }
             AppendMenuW(m, MF_STRING, 1, open_.as_ptr());
             AppendMenuW(m, MF_STRING, 2, sw.as_ptr());
             if client.is_some() {
@@ -532,6 +630,7 @@ mod win {
                 2 => toggle(hwnd),
                 3 => open_client(hwnd),
                 5 => open(hwnd, BOT_URL),
+                6 => start_update(hwnd),
                 4 => {
                     DestroyWindow(hwnd);
                 }
@@ -552,7 +651,21 @@ mod win {
             }
             WM_ERASEBKGND => 1,
             WM_TIMER => {
-                refresh(hwnd, false);
+                if wp == TIMER_UPDATE {
+                    check_update(hwnd);
+                } else {
+                    refresh(hwnd, false);
+                }
+                0
+            }
+            WM_UPDATE => {
+                if wp == 0 {
+                    let v = FOUND.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|r| r.version.clone());
+                    with(|u| u.update = v);
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                } else {
+                    run_update(hwnd);
+                }
                 0
             }
             WM_SHOW => {
@@ -637,7 +750,11 @@ mod win {
                 } else if inside(&with(|u| u.link), x, y) {
                     open_client(hwnd);
                 } else if inside(&banner_rect(hwnd), x, y) && settled(500) {
-                    open(hwnd, BOT_URL);
+                    if with(|u| u.update.is_some()) {
+                        start_update(hwnd);
+                    } else {
+                        open(hwnd, BOT_URL);
+                    }
                 }
                 0
             }
@@ -787,6 +904,7 @@ mod win {
             FillRect(dc, client, bg);
             DeleteObject(bg);
 
+            let (upd, upd_step, ai_ready) = with(|u| (u.update.clone(), u.update_step, u.ai_ready));
             let (on, vpn, proxy, busy, hover, hover_banner, pressed, keyboard, error, mode, client) = with(|u| {
                 (
                     u.on,
@@ -803,10 +921,30 @@ mod win {
                 )
             });
 
-            // Плашка бота: спокойная, но заметная.
             let ban = banner_rect(hwnd);
-            fill_round(dc, &ban, sc(hwnd, 14), if hover_banner { BANNER_HOVER } else { BANNER });
             let pad = sc(hwnd, 12);
+            if let Some(v) = upd {
+                // Вышла новая версия: зелёная плашка на месте плашки бота.
+                let busy_upd = upd_step == Step::Downloading;
+                fill_round(dc, &ban, sc(hwnd, 14), if hover_banner && !busy_upd { GREEN_HOVER } else { GREEN });
+                let f_icon = font(hwnd, 15, 400, "Segoe MDL2 Assets");
+                let mut r = RECT { left: ban.left + pad, top: ban.top, right: ban.left + pad + sc(hwnd, 20), bottom: ban.bottom };
+                text(dc, &f_icon, TEXT, "\u{E896}", &mut r, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+                let f_ban = font(hwnd, 13, 400, "Segoe UI");
+                let left = if busy_upd { format!("Скачиваю версию {v}…") } else { format!("Вышла версия {v}") };
+                let mut r = RECT { left: ban.left + pad + sc(hwnd, 28), top: ban.top, right: ban.right - pad, bottom: ban.bottom };
+                text(dc, &f_ban, TEXT, &left, &mut r, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                let right = match upd_step {
+                    Step::Ready => "Обновить  \u{203A}",
+                    Step::Failed => "Ещё раз  \u{203A}",
+                    Step::Downloading => "",
+                };
+                let f_ban_link = font(hwnd, 13, 700, "Segoe UI");
+                let mut r = RECT { left: ban.left + pad, top: ban.top, right: ban.right - pad, bottom: ban.bottom };
+                text(dc, &f_ban_link, TEXT, right, &mut r, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+            } else {
+            // Плашка бота: спокойная, но заметная.
+            fill_round(dc, &ban, sc(hwnd, 14), if hover_banner { BANNER_HOVER } else { BANNER });
             let f_plane = font(hwnd, 15, 400, "Segoe MDL2 Assets");
             let mut r = RECT { left: ban.left + pad, top: ban.top, right: ban.left + pad + sc(hwnd, 20), bottom: ban.bottom };
             text(dc, &f_plane, TELEGRAM, "\u{E724}", &mut r, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
@@ -816,6 +954,7 @@ mod win {
             let f_ban_link = font(hwnd, 13, 600, "Segoe UI");
             let mut r = RECT { left: ban.left + pad, top: ban.top, right: ban.right - pad, bottom: ban.bottom };
             text(dc, &f_ban_link, LINK, "@CryingVPN_bot  \u{203A}", &mut r, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+            }
 
             // Глаз.
             let eye = sc(hwnd, 104);
@@ -833,7 +972,7 @@ mod win {
             let mut r = RECT { left: 0, top: sc(hwnd, 180), right: cw, bottom: sc(hwnd, 218) };
             text(dc, &f_title, TEXT, title, &mut r, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
             let mut r = RECT { left: sc(hwnd, 22), top: sc(hwnd, 222), right: cw - sc(hwnd, 22), bottom: sc(hwnd, 272) };
-            text(dc, &f_sub, MUTED, subtitle(on, vpn, proxy, mode), &mut r, DT_CENTER | DT_WORDBREAK);
+            text(dc, &f_sub, MUTED, subtitle(on, vpn, proxy, mode, ai_ready), &mut r, DT_CENTER | DT_WORDBREAK);
 
             // Кнопка.
             let b = button_rect(hwnd);
@@ -919,12 +1058,14 @@ mod win {
     /// `--snapshot <папка>`: нарисовать окно в нескольких состояниях в .bmp,
     /// не показывая его на экране (для проверки вёрстки).
     fn snapshot(hwnd: HWND, dir: &str) {
-        let states: [(&str, Option<bool>, bool, bool, Option<&str>); 5] = [
+        let states: [(&str, Option<bool>, bool, bool, Option<&str>); 7] = [
             ("on-vpn", Some(true), true, false, None),
             ("on-novpn", Some(true), false, false, Some("CryVPN")),
             ("off", Some(false), false, false, Some("CryVPN")),
             ("on-proxy", Some(true), true, true, None),
             ("noservice", None, false, false, None),
+            ("update", Some(true), true, false, None),
+            ("noaddr", Some(true), false, false, Some("CryVPN")),
         ];
         let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         // SAFETY: окно наше (скрытое).
@@ -938,6 +1079,8 @@ mod win {
                 u.mode = Mode::Claude;
                 u.client = cl.map(|n| Client { name: if n == "CryVPN" { "CryVPN" } else { "VPN" }, target: Default::default() });
                 u.error = (name == "noservice").then(|| "Служба защиты не отвечает — переустанови программу".to_string());
+                u.update = (name == "update").then(|| "1.2.2".to_string());
+                u.ai_ready = name != "noaddr";
             });
             // SAFETY: контексты и картинку создаём и освобождаем здесь же.
             unsafe {
