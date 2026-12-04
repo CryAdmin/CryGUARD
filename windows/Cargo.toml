@@ -1,6 +1,6 @@
 [package]
 name = "cryguard"
-version = "1.2.4"
+version = "1.2.5"
 edition = "2021"
 description = "CryVPN Guard AI для Windows — Claude, ChatGPT и Copilot только через VPN"
 license = "MIT"

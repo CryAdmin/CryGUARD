@@ -42,8 +42,9 @@ pub fn download(r: &Release) -> Result<PathBuf, String> {
     let file = dir.join(format!("CryVpn_Guard_AI-{}.exe", r.version));
     let _ = std::fs::remove_file(&file);
     let url = format!("{REPO}/download/v{}/{SETUP}", r.version);
-    if !curl(&url, Some(&file)).is_some_and(|o| o.status.success()) {
-        return Err("не удалось скачать обновление".into());
+    if !retry(|| curl(&url, Some(&file)).is_some_and(|o| o.status.success())) {
+        let _ = std::fs::remove_file(&file);
+        return Err("не удалось скачать обновление — проверь интернет и нажми ещё раз".into());
     }
     let data = std::fs::read(&file).map_err(|e| format!("файл обновления: {e}"))?;
     if hex(&sha256(&data)) != r.sha256.to_ascii_lowercase() {
@@ -54,8 +55,27 @@ pub fn download(r: &Release) -> Result<PathBuf, String> {
 }
 
 fn fetch_text(url: &str) -> Option<String> {
-    let o = curl(url, None)?;
-    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+    let mut text = None;
+    retry(|| {
+        text = curl(url, None).filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        text.is_some()
+    });
+    text
+}
+
+/// Три попытки с паузой. Под VPN имя github.com иногда не находится
+/// секунду-другую (туннель переподключается, DNS не ответил) — из-за
+/// этого не стоит показывать человеку ошибку.
+fn retry(mut attempt: impl FnMut() -> bool) -> bool {
+    for i in 0..3 {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
+        if attempt() {
+            return true;
+        }
+    }
+    false
 }
 
 fn curl(url: &str, out: Option<&Path>) -> Option<std::process::Output> {
