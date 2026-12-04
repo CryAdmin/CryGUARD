@@ -27,6 +27,10 @@ What the program itself sends over the network, and why:
   which addresses to block while the VPN is down. Only the host names are sent.
 - **Update check:** it downloads `version.json` from this repository's GitHub Releases, and, only when
   the user clicks "Update", the installer of the new version. No identifiers are sent.
+- **Telegram bot banner:** only when the user clicks it, the default browser opens
+  `https://kassa.cryvpn.top/go/cryguard`, which counts the click and redirects to
+  `https://t.me/CryingVPN_bot`. The server stores a one-way hash of the IP address (not the address
+  itself) to count each person once; nothing else is sent.
 
 There is no telemetry, no analytics and no account. Logs stay on the computer
 (`C:\ProgramData\CryGUARD\log.txt`).

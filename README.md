@@ -1,4 +1,4 @@
-# CryVPN Guard AI — ИИ только через VPN (Windows)
+# CryVPN Guard AI — чтобы Claude и ChatGPT не забанили за вход без VPN (Windows)
 
 Когда защита включена, **Claude, ChatGPT / Codex и GitHub Copilot** не выходят в интернет мимо VPN —
 ни из своих приложений, ни из VS Code, ни из терминала, ни из браузера.
@@ -18,9 +18,34 @@ VPN для этого — наш бот в Telegram: [@CryingVPN_bot](https://t.
 Код — в папке [`windows/`](windows/), описание — [ниже](#windows).
 Лицензия — [MIT](LICENSE). [Code signing policy](CODE_SIGNING_POLICY.md).
 
+## Частые вопросы
+
+**Почему банят Claude и ChatGPT и как сделать, чтобы не забанили?**
+Anthropic (Claude, Claude Code) и OpenAI (ChatGPT, Codex) не работают в России и некоторых других странах и
+блокируют аккаунты, в которые заходили оттуда. Чаще всего аккаунт «палится» не по злому умыслу, а случайно:
+VPN отвалился после сна, ещё не подключился после включения компьютера, переподключается — а Claude Code,
+расширение VS Code или вкладка ChatGPT в этот момент уже стучатся в сеть с настоящего адреса. CryVPN Guard AI
+закрывает ровно эту дыру: пока VPN не подключён, запросы к Claude, ChatGPT / Codex и Copilot не уходят вообще.
+Гарантии от бана это не даёт — правила сервисов решают сами сервисы, — но убирает самую частую причину.
+
+**Это VPN?** Нет. Это «kill switch» для ИИ: он не заменяет VPN, а не пускает ИИ мимо него. VPN нужен свой —
+подойдёт любой клиент (CryVPN, incy, Happ, Hiddify, v2rayN, Clash, sing-box) в режиме TUN.
+
+**Остальной интернет тоже отключится без VPN?** Нет, по умолчанию закрываются только сервисы ИИ. Если нужно
+наоборот — весь интернет только через VPN, — есть режим `all`.
+
+**Claude Code в терминале и в VS Code тоже защищены?** Да: закрываются сами адреса Claude, ChatGPT и Copilot
+для любой программы — терминала, VS Code, Cursor, браузера, приложений Claude и ChatGPT.
+
+**Бесплатно?** Да, код открыт ([MIT](LICENSE)), без телеметрии и аккаунтов. В окне есть плашка нашего
+VPN-бота — что программа отправляет в сеть, описано в [правилах](CODE_SIGNING_POLICY.md#privacy-policy).
+
+**Mac, Linux, телефон?** Пока только Windows 10 и 11.
+
 ## English
 
-**CryVPN Guard AI** is a small open-source Windows tool that keeps AI services — Claude, ChatGPT / Codex
+**CryVPN Guard AI** is a free open-source AI kill switch for Windows: it helps keep your Claude / ChatGPT account from being banned
+for a login from an unsupported region when the VPN drops. It keeps AI services — Claude, ChatGPT / Codex
 and GitHub Copilot — from being reached outside a VPN. While protection is on and the VPN tunnel is down,
 their addresses (and the Claude apps) are blocked by Windows Filtering Platform filters; the rest of the
 internet keeps working. It works with any VPN client that uses a TUN adapter (CryVPN, incy, Happ,
